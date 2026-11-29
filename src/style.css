@@ -72,6 +72,12 @@ option { background: #1b2319; }
 .field.curved .num-box { outline: 1px solid #de4dbb; }
 .field input[type=color] { width: 100%; height: 24px; padding: 0; background: none; border: 1px solid var(--line); border-radius: var(--r); }
 .field select, .search { width: 100%; height: 26px; background: rgba(0, 0, 0, .3); border: 1px solid var(--line); border-radius: var(--r); padding: 0 6px; }
+.field.folder-row { grid-template-columns: 74px 1fr auto; }
+.field.folder-row > input { min-width: 0; }
+.folder-row .mini svg { width: 16px; height: 16px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.field.map-name { display: flex; }
+.field.map-name > label { flex: none; min-width: 74px; }
+.field.map-name > input { flex: 1; min-width: 0; }
 .num-box { position: relative; display: flex; align-items: center; height: 26px; background: rgba(0, 0, 0, .3); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; min-width: 0; }
 .num-fill { position: absolute; inset: 0 auto 0 0; background: rgba(74, 134, 16, .45); pointer-events: none; }
 .num-box input { position: relative; flex: 1; width: 100%; min-width: 0; background: transparent; border: 0; padding: 0 6px; font-variant-numeric: tabular-nums; outline: none; user-select: text; }
@@ -416,6 +422,8 @@ body.mat-docked .atlas-card { width: calc(100% - 16px); }
 .pack-top .primary { padding: 6px 16px; height: 32px; border-radius: var(--r); background: var(--green); border: 0; color: #fff; }
 .pack-hint { color: var(--muted); font-size: calc(11px * var(--text)); }
 .pack-main { flex: 1; display: flex; min-height: 0; }
+.td-row { display: flex; gap: 4px; align-items: center; margin-bottom: 6px; }
+.td-row > .field, .td-row > .hint, .td-row > .pack-xy { flex: 1; margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .pack-main .atlas-view { flex: 1; position: relative; background-color: #1b2219; background-image: radial-gradient(rgba(255, 255, 255, .05) 1px, transparent 1px); background-size: 16px 16px; }
 .pack-main .atlas-view canvas { position: absolute; inset: 0; touch-action: none; }
 .pack-body { width: 340px; overflow-y: auto; padding: 12px; border-left: 1px solid var(--line); background: #182015; }
@@ -630,3 +638,81 @@ body[data-bar=left] .bar-size, body[data-bar=right] .bar-size { width: auto; hei
 .seg-row .mini[aria-pressed=true] { background: var(--green); color: #fff; }
 .fig-row { display: flex; align-items: center; gap: 8px; }
 .fig-row svg { width: 22px; height: 22px; fill: currentColor; }
+
+/* Tool windows stay open beside the work: clicks outside go to the app, and each one has its own ✕. */
+#materials, #atlas, #settings, body.mat-docked #atlas { background: none; pointer-events: none; }
+#materials > *, #atlas > *, #settings > * { pointer-events: auto; }
+[data-movable]:focus { outline: none; }
+.win-x { margin-left: auto; flex: none; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; }
+.win-x:hover { background: rgba(255, 80, 60, .7); color: #fff; }
+#materials h2, #settings h2, #bake h2, #exporter h2, #popup > h4:first-child { display: flex; align-items: center; gap: 8px; }
+#atlas .atlas-top .win-x, #packer .pack-top .win-x { margin-left: 4px; }
+/* A tool window popped out into a window of its own fills it. */
+body.popped-out { overflow: hidden; }
+body.popped-out > section { padding: 0 !important; left: 0 !important; place-items: stretch !important; display: flex !important; }
+body.popped-out > section > [data-movable] { position: relative !important; left: auto !important; top: auto !important; right: auto !important; bottom: auto !important; margin: 0 !important; transform: none !important; flex: 1; width: auto !important; height: calc(100vh / var(--ui, 1)) !important; max-width: none !important; max-height: none !important; border-radius: 0; border: 0; resize: none; }
+.win-pop { margin-left: auto; flex: none; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 14px; cursor: pointer; }
+.win-pop:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+.win-pop + .win-x { margin-left: 0; }
+#atlas .atlas-top .win-pop, #materials h2 .win-pop { margin-left: auto; }
+#atlas .atlas-top .win-pop { margin-left: 4px; }
+/* Full view (Shift+Tab): only the 3D view, no bars or panels. */
+body.zen { grid-template: 1fr 0 / 1fr; }
+body.zen #bar, body.zen #status, body.zen .nav, body.zen #dials, body.zen #gizmo, body.zen #xfbar, body.zen .float-panel { display: none !important; }
+.slider-value input { width: 72px; height: 22px; padding: 0 6px; text-align: center; background: rgba(0, 0, 0, .3); border: 1px solid var(--line); border-radius: 5px; color: inherit; font: inherit; }
+.grad-btn { width: 26px; height: 26px; padding: 0; border-radius: 6px; background: linear-gradient(135deg, #2d5a16, #9be15d 55%, #f3f7e8); border: 2px solid transparent; }
+.grad-btn[aria-pressed=true] { border-color: #fff; }
+.grad-btn:disabled { opacity: .3; }
+.mat-grad { margin: 4px 0 8px; padding: 8px; border-radius: 8px; background: rgba(0, 0, 0, .18); }
+.grad-ramp { height: 14px; border-radius: 4px; margin-bottom: 6px; border: 1px solid var(--line); }
+.welcome-note { margin: -4px 0 10px; padding: 6px 10px; border-left: 3px solid #e0b84a; background: rgba(224, 184, 74, .08); border-radius: 4px; color: #d9cfa8; font-size: calc(11px * var(--text)); }
+
+/* ===== Painter (src/app/painter.js) ===== */
+#painter { position: fixed; inset: 0; z-index: 35; display: grid; grid-template: auto auto minmax(0, 1fr) / 52px minmax(0, 1fr) 270px; background: var(--bg); color: var(--ink); font-size: calc(12px * var(--text)); }
+#painter .pt-top, #painter .pt-ctx { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--side); border-bottom: 1px solid var(--line); min-width: 0; overflow-x: auto; }
+#painter .pt-ctx { min-height: 40px; background: rgba(37, 53, 37, .6); flex-wrap: nowrap; }
+#painter .pt-title { margin-right: 8px; white-space: nowrap; }
+#painter .pt-size { width: 64px; height: 26px; background: rgba(0, 0, 0, .3); border: 1px solid var(--line); border-radius: var(--r); padding: 0 6px; }
+#painter .pt-x { color: var(--muted); }
+#painter .pt-gap { flex: 1; }
+#painter .pt-top .mini, #painter .pt-ctx .mini { min-height: 28px; padding: 2px 10px; white-space: nowrap; }
+#painter .mini:disabled { opacity: .35; }
+#painter .pt-ctx .field { display: flex; flex: none; gap: 6px; margin: 0; min-height: 28px; }
+#painter .pt-ctx .field.num .num-box { width: 70px; }
+#painter .pt-ctx .field > label { white-space: nowrap; }
+#painter .pt-ctx .field select { width: auto; }
+#painter .pt-seg { display: flex; flex: none; }
+#painter .pt-seg .mini { border-radius: 0; margin-left: -1px; }
+#painter .pt-seg .mini:first-child { border-radius: var(--r) 0 0 var(--r); }
+#painter .pt-seg .mini:last-child { border-radius: 0 var(--r) var(--r) 0; }
+#painter .pt-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; flex: none; }
+#painter .pt-note { color: var(--muted); white-space: nowrap; }
+#painter .pt-tools { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: var(--side); border-right: 1px solid var(--line); overflow-y: auto; }
+#painter .pt-tool { width: 40px; height: 40px; flex: none; display: grid; place-items: center; padding: 0; background: none; border: 1px solid transparent; border-radius: 6px; }
+#painter .pt-tool:hover { background: rgba(255, 255, 255, .08); }
+#painter .pt-tool.on { background: var(--green); border-color: var(--green-hi); }
+#painter .pt-tool svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#painter .pt-cols { position: relative; width: 42px; height: 48px; flex: none; }
+#painter .pt-swatch { width: 26px; height: 26px; flex: none; padding: 0; border: 2px solid #fff; border-radius: 4px; box-shadow: 0 0 0 1px #000; }
+#painter .pt-cols .pt-swatch:first-child { position: absolute; left: 0; top: 0; z-index: 1; }
+#painter .pt-cols .pt-swatch:nth-child(2) { position: absolute; right: 0; bottom: 0; }
+#painter .pt-swap { position: absolute; left: 0; bottom: 0; width: 16px; height: 16px; padding: 0; font-size: 11px; line-height: 1; background: none; border: 0; color: var(--muted); }
+#painter .pt-view { position: relative; overflow: hidden; background: #0c100b; }
+#painter .pt-view canvas { position: absolute; left: 0; top: 0; touch-action: none; cursor: crosshair; }
+#painter .pt-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); max-width: 90%; padding: 6px 12px; border-radius: 5px; background: rgba(0, 0, 0, .8); pointer-events: none; }
+#painter .pt-side { padding: 8px 10px; background: var(--side); border-left: 1px solid var(--line); overflow-y: auto; }
+#painter .pt-side h4 { margin: 10px 0 6px; font-size: calc(12px * var(--text)); font-weight: 500; color: var(--muted); }
+#painter .pt-side h4:first-child { margin-top: 0; }
+#painter .pt-side .field { grid-template-columns: 96px 1fr; }
+#painter .pt-row { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+#painter .pt-row .mini { min-height: 28px; }
+#painter .pt-layers { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r); background: rgba(0, 0, 0, .2); }
+#painter .pt-layer { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 6px; border-bottom: 1px solid var(--line); cursor: pointer; }
+#painter .pt-layer.on { background: rgba(74, 134, 16, .45); }
+#painter .pt-eye { width: 26px; height: 26px; padding: 0; background: none; border: 0; font-size: 14px; }
+#painter .pt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#painter .pt-tag { color: var(--muted); font-size: calc(10px * var(--text)); }
+#painter .pt-rename { flex: 1; min-width: 0; height: 24px; background: rgba(0, 0, 0, .4); border: 1px solid var(--line); border-radius: var(--r); padding: 0 4px; user-select: text; }
+#painter .pt-props { margin-top: 4px; }
+@media (max-width: 900px) { #painter { grid-template-columns: 52px minmax(0, 1fr) 220px; } }
+/* ===== end Painter ===== */

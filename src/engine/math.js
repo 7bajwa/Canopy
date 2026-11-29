@@ -77,6 +77,17 @@ export function perpendicular(d) {
 }
 
 // Smooth 1D value noise: enough for organic wobble and much cheaper than 3D noise.
+// Smooth 3D value noise, -1..1: soft lumps in every direction.
+export function noise3(x, y, z, seed = 1) {
+  const ix = Math.floor(x); const iy = Math.floor(y); const iz = Math.floor(z);
+  const fx = x - ix; const fy = y - iy; const fz = z - iz;
+  const u = fx * fx * (3 - 2 * fx); const v = fy * fy * (3 - 2 * fy); const w = fz * fz * (3 - 2 * fz);
+  const h = (a, b, c) => hash(seed, ix + a, iy + b, iz + c) * 2 - 1;
+  return lerp(
+    lerp(lerp(h(0, 0, 0), h(1, 0, 0), u), lerp(h(0, 1, 0), h(1, 1, 0), u), v),
+    lerp(lerp(h(0, 0, 1), h(1, 0, 1), u), lerp(h(0, 1, 1), h(1, 1, 1), u), v), w);
+}
+
 export function noise1(x, seed) {
   const i = Math.floor(x);
   const f = x - i;

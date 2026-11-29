@@ -2,6 +2,7 @@
 import { NODE_TYPES, defaultParams, socketsOf, clone, kindFits, hasTabs } from '../graph/schema.js';
 import { PRESETS, DEFAULT_PRESET } from '../graph/presets.js';
 import { migrateGraph } from '../graph/materials.js';
+import { displacementTextures } from '../engine/meshmods.js';
 
 const listeners = new Map();
 export const on = (ev, fn) => (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn);
@@ -19,8 +20,9 @@ export const doc = {
   // The LOD the 3D view shows; not saved.
   viewLod: 0,
   // How many LODs the plant has (LOD0..LODn-1); kept in the graph settings so it saves and undoes with the plant.
-  get lods() { const n = Math.round(+(this.graph.settings?.lods ?? 4)); return Number.isFinite(n) ? Math.max(1, Math.min(8, n)) : 4; },
-  set lods(v) { this.graph.settings ||= {}; this.graph.settings.lods = Number.isFinite(+v) ? Math.max(1, Math.min(8, Math.round(+v))) : 4; },
+  // Three by default (LOD0 to LOD2); files from before 0.50 keep their four (migrateGraph).
+  get lods() { const n = Math.round(+(this.graph.settings?.lods ?? 3)); return Number.isFinite(n) ? Math.max(1, Math.min(8, n)) : 3; },
+  set lods(v) { this.graph.settings ||= {}; this.graph.settings.lods = Number.isFinite(+v) ? Math.max(1, Math.min(8, Math.round(+v))) : 3; },
 };
 
 // ---- History ----
@@ -56,6 +58,21 @@ function restore(s) {
 export const hasEdits = () => cursor > 0;
 export function undo() { if (cursor > 0) restore(history[--cursor]); }
 export function redo() { if (cursor < history.length - 1) restore(history[++cursor]); }
+
+// ---- Pictures ----
+// The assets the plant reads: every one whose id is named anywhere in the graph. Saved files keep only these.
+export function usedAssets(assets = doc.assets, graph = doc.graph) {
+  const text = JSON.stringify(graph);
+  return Object.fromEntries(Object.entries(assets || {}).filter(([id]) => text.includes(JSON.stringify(id))));
+}
+
+// Forgets the assets nothing reads; returns how many went.
+export function dropUnusedAssets() {
+  const keep = usedAssets();
+  const gone = Object.keys(doc.assets || {}).filter((id) => !(id in keep));
+  for (const id of gone) delete doc.assets[id];
+  return gone.length;
+}
 
 // ---- Lookups ----
 export const nodeById = (id) => doc.graph.nodes.find((n) => n.id === id);
@@ -213,6 +230,15 @@ export function groupSelected() {
   commit();
 }
 
+// Every group that holds a picked node lets go of all its nodes.
+export function ungroupSelected() {
+  const before = (doc.graph.groups || []).length;
+  doc.graph.groups = (doc.graph.groups || []).filter((g) => !g.nodes.some((id) => doc.sel.has(id)));
+  if (doc.graph.groups.length === before) return;
+  changed({ rebuild: false });
+  commit();
+}
+
 export function loadGraph(graph, name, assets) {
   doc.graph = migrateGraph({ groups: [], settings: {}, materials: [], ...graph });
   // Drop nodes this version doesn't know so an old or edited file still opens.
@@ -254,10 +280,26 @@ function startWorker() {
 function restartWorker() {
   clearTimeout(watchdog);
   worker?.terminate();
+  sentImages.clear();
   busy = false;
   startWorker();
   pump();
 }
+
+// Displacement pictures: read on the page (main.js gives the reader), sent to the worker once each.
+let readImage = null; const sentImages = new Set(); const loadingImages = new Set();
+export const setImageReader = (fn) => { readImage = fn; };
+function newImages() {
+  const add = {};
+  for (const t of displacementTextures(doc.graph)) {
+    if (sentImages.has(t.key) || loadingImages.has(t.key) || !readImage) continue;
+    loadingImages.add(t.key);
+    Promise.resolve(readImage(t)).then((img) => { loadingImages.delete(t.key); if (img) { pendingImages[t.key] = img; regenerate(); } }).catch(() => loadingImages.delete(t.key));
+  }
+  for (const [k, img] of Object.entries(pendingImages)) { add[k] = img; sentImages.add(k); delete pendingImages[k]; }
+  return Object.keys(add).length ? add : null;
+}
+const pendingImages = {};
 
 function pump() {
   if (busy || !pending) return;
@@ -265,7 +307,8 @@ function pump() {
   pending = null;
   busy = true;
   emit('build-start');
-  worker.postMessage({ id: ++reqId, graph: doc.graph, opts });
+  const images = newImages();
+  worker.postMessage({ id: ++reqId, graph: doc.graph, opts, ...(images ? { images } : {}) });
   // A runaway graph must not freeze the editor: give up on it and carry on.
   watchdog = setTimeout(() => { emit('build-error', 'That graph took too long to build, so the build was stopped. Lower the density or count.'); restartWorker(); }, 45000);
 }

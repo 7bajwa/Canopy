@@ -17,6 +17,13 @@ export function movable(el, handle, id, { resize = true } = {}) {
   el.dataset.movable = id || '1';
   handle.classList.add('win-handle');
   if (resize) el.classList.add('win-resize');
+  // Focusable, so its keys reach it after a click inside; the window clicked last comes to the front.
+  if (!el.hasAttribute('tabindex')) el.tabIndex = -1;
+  el.addEventListener('pointerdown', (e) => {
+    const sec = el.closest('section[role=dialog]');
+    if (sec) { for (const w of all.values()) w.el.closest('section[role=dialog]')?.style.removeProperty('z-index'); sec.style.zIndex = 11; }
+    if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+  }, true);
   // How much the page's UI scale enlarges this box: its drawn size over its own size.
   const zoomOf = () => (el.offsetWidth ? el.getBoundingClientRect().width / el.offsetWidth : 1) || 1;
   const kept = () => (id ? store.win[id] : null);
@@ -80,4 +87,45 @@ export function resetWindows() {
   for (const w of all.values()) w.reset();
   store.win = {};
   save();
+}
+
+// A tool window can leave the app for a window of its own (another monitor, say): the section moves into a new
+// browser window with the app's styles, and comes back when that window closes. Where windows can't be opened
+// (tablets, blocked popups) it stays where it is. Returns true when it popped out.
+export function popOut(sec, { title = document.title, onOpen } = {}) {
+  // Pressed again in the popped-out window: back into the app, still open.
+  if (sec.ownerDocument !== document) { sec.dataset.dockBack = '1'; sec.ownerDocument.defaultView?.close(); return false; }
+  const card = sec.querySelector('[data-movable]') || sec;
+  const r = card.getBoundingClientRect();
+  const w = Math.round(r.width + 16); const h = Math.round(r.height + 40);
+  const x = Math.round(screenX + r.left); const y = Math.round(screenY + r.top);
+  const child = open('', `canopy-${sec.id}`, `popup=yes,width=${w},height=${h},left=${x},top=${y}`);
+  if (!child) return false;
+  const D = child.document;
+  D.title = title;
+  for (const a of document.documentElement.attributes) D.documentElement.setAttribute(a.name, a.value);
+  for (const n of document.querySelectorAll('style, link[rel=stylesheet]')) D.head.append(D.importNode(n, true));
+  D.body.className = `${document.body.className} popped-out`;
+  for (const [k, v] of Object.entries(document.body.dataset)) D.body.dataset[k] = v;
+  const keep = card.getAttribute('style');
+  D.body.append(D.adoptNode(sec));
+  sec.hidden = false;
+  // The ✕ (or anything that hides the window) closes the popped-out window too.
+  const watch = new MutationObserver(() => { if (sec.hidden) child.close(); });
+  watch.observe(sec, { attributes: true, attributeFilter: ['hidden'] });
+  const back = () => {
+    watch.disconnect();
+    if (sec.ownerDocument === document) return;
+    document.body.append(document.adoptNode(sec));
+    if (keep != null) card.setAttribute('style', keep);
+    sec.hidden = sec.dataset.dockBack !== '1';
+    delete sec.dataset.dockBack;
+    sec.dispatchEvent(new Event('popin'));
+  };
+  child.addEventListener('pagehide', back);
+  addEventListener('beforeunload', () => child.close());
+  // Things inside that size themselves to the main window's resize hear the new window's too.
+  child.addEventListener('resize', () => dispatchEvent(new Event('resize')));
+  onOpen?.(child);
+  return true;
 }

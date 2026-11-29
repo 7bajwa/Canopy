@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { doc, commit, undo, resetHistory } from '../src/app/doc.js';
 import { segHitsBox } from '../src/app/xfgizmo.js';
 
-test('doc.lods defaults to 4, stays in 1..8 and undoes', () => {
+test('doc.lods defaults to 3, stays in 1..8 and undoes', () => {
   doc.graph = { nodes: [], links: [], groups: [], settings: { manual: true } };
   resetHistory();
-  assert.equal(doc.lods, 4);
+  assert.equal(doc.lods, 3);
   doc.lods = 6; commit();
   assert.equal(doc.graph.settings.lods, 6);
   doc.lods = 20; assert.equal(doc.lods, 8);

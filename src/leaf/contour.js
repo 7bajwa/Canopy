@@ -1,6 +1,6 @@
-// Finds cutouts by tracing the opacity: each island's outline and its holes (negative space), evened out to a
-// chosen edge length, with rings of inner points that thin out toward the middle. Plain { width, height, data } images.
-import { autoAxis, meshAs } from './cutout.js';
+// Finds cutouts by tracing the opacity: each island's outline (and, if asked, its holes) cut down to a chosen number
+// of points, with a row of points along the leaf's middle that follows its vein. Plain { width, height, data } images.
+import { meshAs } from './cutout.js';
 
 // Distance from every pixel to the nearest pixel of the other kind (chamfer 3-4, in pixels).
 function distance(mask, w, h, toOutside) {
@@ -85,47 +85,124 @@ function simplify(pts, tol) {
   return pts.filter((_, i) => keep[i]);
 }
 
-// A closed loop simplified, then re-spaced so its edges run about `step` long, keeping its sharp corners.
-export function resample(loop, step, tol = 1) {
-  // Split at the farthest point from the start, so the simplifier sees two open runs.
+const shoelace = (p) => { let s = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) s += p[j][0] * p[i][1] - p[i][0] * p[j][1]; return s / 2; };
+
+// A closed pixel loop cut down to exactly n points: the stairs go first, then the point that changes the shape
+// least, again and again. The kept points then step out (grow 1) or in (grow -1) just enough that the straight
+// edges still cover every pixel they skipped, so the outline never cuts into the leaf (nor a hole into it).
+export function reduceLoop(loop, n, grow = 1) {
+  n = Math.max(3, Math.round(n));
   let far = 0; let best = -1;
   for (let i = 0; i < loop.length; i++) { const d = Math.hypot(loop[i][0] - loop[0][0], loop[i][1] - loop[0][1]); if (d > best) { best = d; far = i; } }
-  const pts = [...simplify(loop.slice(0, far + 1), tol), ...simplify([...loop.slice(far), loop[0]], tol).slice(1, -1)];
-  const n = pts.length;
-  if (n < 3) return pts;
-  const corner = pts.map((p, i) => {
-    const a = pts[(i + n - 1) % n]; const b = pts[(i + 1) % n];
-    const u = [p[0] - a[0], p[1] - a[1]]; const v = [b[0] - p[0], b[1] - p[1]];
-    const cos = (u[0] * v[0] + u[1] * v[1]) / ((Math.hypot(...u) * Math.hypot(...v)) || 1);
-    return cos < Math.cos((55 * Math.PI) / 180);
-  });
-  // Runs between corners (or the whole loop when it has none) are cut into equal steps.
-  let starts = corner.map((c, i) => (c ? i : -1)).filter((i) => i >= 0);
-  if (!starts.length) starts = [0];
-  const result = [];
-  for (let s = 0; s < starts.length; s++) {
-    const from = starts[s]; const to = s + 1 < starts.length ? starts[s + 1] : starts[0] + n;
-    const run = [];
-    for (let i = from; i <= to; i++) run.push(pts[i % n]);
-    let len = 0;
-    for (let i = 1; i < run.length; i++) len += Math.hypot(run[i][0] - run[i - 1][0], run[i][1] - run[i - 1][1]);
-    const parts = Math.max(1, Math.round(len / step));
-    let i = 1; let walked = 0;
-    result.push(run[0]);
-    for (let k = 1; k < parts; k++) {
-      const want = (k / parts) * len;
-      for (;;) {
-        const seg = Math.hypot(run[i][0] - run[i - 1][0], run[i][1] - run[i - 1][1]);
-        if (walked + seg >= want || i === run.length - 1) {
-          const f = seg ? (want - walked) / seg : 0;
-          result.push([run[i - 1][0] + (run[i][0] - run[i - 1][0]) * f, run[i - 1][1] + (run[i][1] - run[i - 1][1]) * f]);
-          break;
-        }
-        walked += seg; i++;
-      }
-    }
+  const pts = [...simplify(loop.slice(0, far + 1), 0.5), ...simplify([...loop.slice(far), loop[0]], 0.5).slice(1, -1)];
+  const m = pts.length;
+  if (m < 3) return pts;
+  const prev = Int32Array.from({ length: m }, (_, i) => (i + m - 1) % m);
+  const next = Int32Array.from({ length: m }, (_, i) => (i + 1) % m);
+  const alive = new Uint8Array(m).fill(1);
+  const tri = (i) => { const a = pts[prev[i]]; const b = pts[i]; const c = pts[next[i]]; return Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])); };
+  const cost = Float64Array.from({ length: m }, (_, i) => tri(i));
+  for (let left = m; left > n; left--) {
+    let k = -1; let low = Infinity;
+    for (let i = 0; i < m; i++) if (alive[i] && cost[i] < low) { low = cost[i]; k = i; }
+    alive[k] = 0;
+    const a = prev[k]; const b = next[k]; next[a] = b; prev[b] = a;
+    cost[a] = tri(a); cost[b] = tri(b);
   }
-  return result.length >= 3 ? result : pts;
+  const idx = []; for (let i = 0; i < m; i++) if (alive[i]) idx.push(i);
+  const K = idx.length; const s = (Math.sign(shoelace(pts)) || 1) * grow;
+  const normal = []; const dev = new Float64Array(K); const lens = new Float64Array(K);
+  for (let e = 0; e < K; e++) {
+    const a = pts[idx[e]]; const b = pts[idx[(e + 1) % K]];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; lens[e] = len;
+    const nx = (s * (b[1] - a[1])) / len; const ny = (-s * (b[0] - a[0])) / len;
+    normal.push([nx, ny]);
+    for (let j = (idx[e] + 1) % m; j !== idx[(e + 1) % K]; j = (j + 1) % m) dev[e] = Math.max(dev[e], (pts[j][0] - a[0]) * nx + (pts[j][1] - a[1]) * ny);
+  }
+  let out = idx.map((i, v) => {
+    const p = normal[(v + K - 1) % K]; const q = normal[v];
+    const bx = p[0] + q[0]; const by = p[1] + q[1]; const bl = Math.hypot(bx, by) || 1;
+    const cos = Math.max(0.5, (bx * p[0] + by * p[1]) / bl);
+    // Capped by the edges' length, so a lone spike doesn't blow the outline up.
+    const d = Math.min(0.3 * Math.min(lens[(v + K - 1) % K], lens[v]), Math.max(dev[(v + K - 1) % K], dev[v])) / cos;
+    return [pts[i][0] + (bx / bl) * d, pts[i][1] + (by / bl) * d];
+  });
+  // Too few corners for n (a plain shape): the longest edges are split.
+  while (out.length < n) {
+    let e = 0; let L = -1;
+    out.forEach((p, i) => { const q = out[(i + 1) % out.length]; const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d > L) { L = d; e = i; } });
+    const p = out[e]; const q = out[(e + 1) % out.length];
+    out = [...out.slice(0, e + 1), [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], ...out.slice(e + 1)];
+  }
+  return out;
+}
+
+// Points along a leaf's middle from base to tip, `count` of them evenly along it. Each sits on the cross-section
+// there: where the vein shows (a thin line lighter or darker than the leaf beside it, near the middle), else in the
+// middle of the cross-section; then they are eased toward their neighbours so the line runs smoothly.
+// inside(x, y) and lum(x, y) read the picture (lum may be null); step is the sampling distance.
+export function layMidline(inside, lum, base, tip, count, step = 1) {
+  const L = Math.hypot(tip[0] - base[0], tip[1] - base[1]);
+  count = Math.max(0, Math.round(count));
+  if (!count || L < step * 2) return [];
+  const u = [(tip[0] - base[0]) / L, (tip[1] - base[1]) / L]; const v = [-u[1], u[0]];
+  const offs = []; const qs = [];
+  for (let k = 1; k <= count; k++) {
+    const q = [base[0] + (u[0] * L * k) / (count + 1), base[1] + (u[1] * L * k) / (count + 1)];
+    const at = (r) => [q[0] + v[0] * r, q[1] + v[1] * r];
+    const inn = (r) => inside(...at(r));
+    let o0 = null;
+    for (let r = 0; r <= L; r += step) { if (inn(r)) { o0 = r; break; } if (inn(-r)) { o0 = -r; break; } }
+    qs.push(q);
+    if (o0 === null) { offs.push(null); continue; }
+    let a = o0; let b = o0;
+    while (a - step >= -L && inn(a - step)) a -= step;
+    while (b + step <= L && inn(b + step)) b += step;
+    let off = (a + b) / 2;
+    const n = Math.round((b - a) / step) + 1;
+    if (lum && n >= 7) {
+      const raw = Array.from({ length: n }, (_, i) => lum(...at(a + i * step)));
+      const prof = raw.map((x, i) => (raw[Math.max(0, i - 1)] + 2 * x + raw[Math.min(n - 1, i + 1)]) / 4);
+      const sum = [0]; for (const x of prof) sum.push(sum.at(-1) + x);
+      const win = Math.max(2, Math.round(n / 6)); const mid = (n - 1) / 2; const sig = n / 5;
+      let top = 0; let pick = -1;
+      for (let i = Math.ceil(n * 0.15); i <= Math.floor(n * 0.85); i++) {
+        const lo = Math.max(0, i - win); const hi = Math.min(n, i + win + 1);
+        const score = Math.abs(prof[i] - (sum[hi] - sum[lo]) / (hi - lo)) * Math.exp(-(((i - mid) / sig) ** 2) / 2);
+        if (score > top) { top = score; pick = i; }
+      }
+      if (top > 3) off = a + pick * step;
+    }
+    offs.push(off);
+  }
+  const eased = offs.map((o, k) => (o === null ? null : ((offs[k - 1] ?? o) + 2 * o + (offs[k + 1] ?? o)) / 4));
+  return eased.map((o, k) => (o === null ? null : [qs[k][0] + v[0] * o, qs[k][1] + v[1] * o])).filter(Boolean);
+}
+
+// Inner points that sit clear of the outline and holes; the rest go.
+function clearOf(pts, outline, holes, gap) {
+  const loops = [outline, ...holes];
+  return pts.filter((p) => inPoly(outline, p[0], p[1]) && !holes.some((h) => inPoly(h, p[0], p[1])) && loops.every((l) => edgeDist(l, p[0], p[1]) >= gap));
+}
+
+const medianEdge = (poly) => { const e = poly.map((p, i) => { const q = poly[(i + 1) % poly.length]; return Math.hypot(q[0] - p[0], q[1] - p[1]); }).sort((a, b) => a - b); return e[e.length >> 1] || 1; };
+
+// Lays a cutout's middle points again from its pivot (basePx) and tip, inside its own outline. Its first midPts
+// inner points are the middle ones; they are replaced by `count` new ones and any other inner points stay.
+export function relayMidline(img, cut, o = {}) {
+  const count = Math.round(o.inner ?? cut.midPts ?? 0);
+  const L = Math.hypot(cut.tipPx[0] - cut.basePx[0], cut.tipPx[1] - cut.basePx[1]);
+  const holes = cut.holesPx || [];
+  const inside = (x, y) => inPoly(cut.outlinePx, x, y) && !holes.some((h) => inPoly(h, x, y));
+  const W = img?.width || 0; const H = img?.height || 0; const d = img?.data;
+  const lum = o.veins === false || !d?.length ? null : (x, y) => {
+    const i = (Math.min(H - 1, Math.max(0, Math.floor(y))) * W + Math.min(W - 1, Math.max(0, Math.floor(x)))) * 4;
+    return d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+  };
+  const mid = layMidline(inside, lum, cut.basePx, cut.tipPx, count, Math.max(1, L / 200));
+  const keep = clearOf(mid, cut.outlinePx, holes, Math.min(medianEdge(cut.outlinePx), L / (count + 1)) * 0.3);
+  const rest = (cut.innerPx || []).slice(cut.midPts || 0);
+  return { ...cut, innerPx: [...keep, ...rest], midPts: keep.length, faces: null, deform: undefined };
 }
 
 // Islands of opaque pixels, 8-connected, as label numbers with their bounds and size.
@@ -167,68 +244,95 @@ const inPoly = (poly, x, y) => {
   return on;
 };
 
+// The leaf's main line in its own box: straight up (base at the bottom), across (base on the left), or along its
+// longest direction (auto: base at the lower end, or for a leaf lying flat at its wider end).
+function axisOf(own, bw, bh, mode) {
+  let n = 0; let sx = 0; let sy = 0; let sxx = 0; let syy = 0; let sxy = 0;
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) if (own[y * bw + x]) { const px = x + 0.5; const py = y + 0.5; n++; sx += px; sy += py; sxx += px * px; syy += py * py; sxy += px * py; }
+  const cx = sx / n; const cy = sy / n;
+  let u = mode === 'horizontal' ? [1, 0] : [0, -1];
+  if (mode === 'auto') {
+    const a = 0.5 * Math.atan2(2 * (sxy / n - cx * cy), sxx / n - cx * cx - (syy / n - cy * cy));
+    u = [Math.cos(a), Math.sin(a)];
+    if (u[1] > 0) u = [-u[0], -u[1]];
+  }
+  const v = [-u[1], u[0]];
+  let t0 = Infinity; let t1 = -Infinity;
+  const each = (fn) => { for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) if (own[y * bw + x]) fn((x + 0.5 - cx) * u[0] + (y + 0.5 - cy) * u[1], (x + 0.5 - cx) * v[0] + (y + 0.5 - cy) * v[1]); };
+  each((t) => { t0 = Math.min(t0, t); t1 = Math.max(t1, t); });
+  const edge = Math.max(1, (t1 - t0) * 0.04);
+  let na = 0; let nb = 0; let pa = 0; let pb = 0; let ea = 0; let eb = 0;
+  each((t, p) => {
+    if (t <= t0 + edge) { pa += p; ea++; }
+    if (t >= t1 - edge) { pb += p; eb++; }
+    if (t < t0 + (t1 - t0) * 0.25) na++; else if (t > t1 - (t1 - t0) * 0.25) nb++;
+  });
+  const at = (t, p) => [cx + u[0] * t + v[0] * p, cy + u[1] * t + v[1] * p];
+  let base = at(t0, pa / ea); let tip = at(t1, pb / eb);
+  // Lying flat: the narrower end is the tip.
+  if (mode === 'auto' && Math.abs(u[1]) < Math.abs(u[0]) * 0.25 && na < nb) [base, tip] = [tip, base];
+  return { base, tip };
+}
+
+// Finds the leaves by their opacity. The picture is first shrunk to at most maxSize pixels across, which is
+// plenty for outlines of a few dozen points and keeps a large picture quick. Each leaf gets `outer` outline
+// points, a pivot and tip along `axis` ('vertical', 'horizontal' or 'auto'), `inner` points along its middle
+// (following the vein with veins on) and, with holes on, its holes of at least holeArea px² with holePts points each.
 export function contourCutouts(img, o = {}) {
-  const { threshold = 0.5, padding = 2, segment = 24, minArea = 64, holeArea = 400, inner = true, midline = false } = o;
-  const w = img.width; const h = img.height;
+  const { threshold = 0.5, padding = 2, outer = 24, inner = 6, holes = false, holePts = 8, holeArea = 400, minArea = 64, axis = 'vertical', veins = true, maxSize = 512 } = o;
+  const W = img.width; const H = img.height; const src = img.data;
+  const sc = Math.min(1, maxSize / Math.max(W, H));
+  const w = Math.max(1, Math.round(W * sc)); const h = Math.max(1, Math.round(H * sc));
+  const fx = W / w; const fy = H / h;
+  // A small pixel is opaque when any of its picture pixels is, so a shrunk outline still covers the leaf.
+  const amax = new Uint8Array(w * h); const lum = new Float32Array(w * h); const cnt = new Uint32Array(w * h);
+  const col = Int32Array.from({ length: W }, (_, x) => Math.min(w - 1, Math.floor(x / fx)));
+  for (let y = 0; y < H; y++) {
+    const row = Math.min(h - 1, Math.floor(y / fy)) * w;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4; const t = row + col[x];
+      if (src[i + 3] > amax[t]) amax[t] = src[i + 3];
+      lum[t] += src[i] * 0.299 + src[i + 1] * 0.587 + src[i + 2] * 0.114; cnt[t]++;
+    }
+  }
+  for (let t = 0; t < lum.length; t++) lum[t] /= cnt[t] || 1;
   let mask = new Uint8Array(w * h);
   const cut = Math.max(1, threshold * 255);
-  for (let i = 0; i < mask.length; i++) mask[i] = img.data[i * 4 + 3] >= cut ? 1 : 0;
+  for (let i = 0; i < mask.length; i++) mask[i] = amax[i] >= cut ? 1 : 0;
   // Padding grows the opaque area, so the outline never cuts into the leaf.
-  if (padding > 0) {
+  const pad = padding / fx;
+  if (pad > 0) {
     const d = distance(mask, w, h, false);
-    mask = mask.map((v, i) => (v || d[i] <= padding ? 1 : 0));
+    mask = mask.map((v, i) => (v || d[i] <= pad ? 1 : 0));
   }
   const { label, found } = islands(mask, w, h);
-  const step = Math.max(2, segment);
+  const area2 = fx * fy;
+  const toPx = (bx, by) => (pts) => pts.map(([x, y]) => [Math.min(W, Math.max(0, (x + bx) * fx)), Math.min(H, Math.max(0, (y + by) * fy))]);
   const cutouts = [];
   for (const g of found) {
-    if (g.area < minArea) continue;
+    if (g.area * area2 < minArea) continue;
     // Work in the island's own box, with a clear border so every loop closes.
     const bx = g.x0 - 1; const by = g.y0 - 1; const bw = g.x1 - g.x0 + 3; const bh = g.y1 - g.y0 + 3;
     const own = new Uint8Array(bw * bh);
     for (let y = g.y0; y <= g.y1; y++) for (let x = g.x0; x <= g.x1; x++) if (label[y * w + x] === g.id) own[(y - by) * bw + (x - bx)] = 1;
     const loops = traceLoops(own, bw, bh).map((l) => ({ l, a: area(l) })).sort((p, q) => Math.abs(q.a) - Math.abs(p.a));
     if (!loops.length) continue;
-    const shift = (pts) => pts.map(([x, y]) => [x + bx, y + by]);
-    const outline = shift(resample(loops[0].l, step));
-    const holes = loops.slice(1).filter((x) => Math.sign(x.a) !== Math.sign(loops[0].a) && Math.abs(x.a) >= holeArea)
-      .map((x) => shift(resample(x.l, step))).filter((x) => x.length >= 3);
-    // Small holes are filled, so their pixels count as inside for the inner rings.
-    const fill = own.slice();
-    for (const x of loops.slice(1)) {
-      if (Math.sign(x.a) === Math.sign(loops[0].a) || Math.abs(x.a) >= holeArea) continue;
-      for (let y = 0; y < bh; y++) for (let xx = 0; xx < bw; xx++) if (!fill[y * bw + xx] && inPoly(x.l, xx + 0.5, y + 0.5)) fill[y * bw + xx] = 1;
-    }
-    // The pivot: along the island's longest direction, base at the lower end.
-    const cx = g.sx / g.area; const cy = g.sy / g.area;
-    const ang = 0.5 * Math.atan2(2 * (g.sxy / g.area - cx * cy), g.sxx / g.area - cx * cx - (g.syy / g.area - cy * cy));
-    const axis = autoAxis(img, { rect: [g.x0, g.y0, g.x1 + 1, g.y1 + 1], center: [cx, cy], angle: ang }, threshold);
-    const innerPx = [];
-    const taken = [...outline, ...holes.flat()];
-    const free = (p) => taken.every((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) >= step * 0.6);
-    const solid = (p) => fill[(Math.floor(p[1]) - by) * bw + (Math.floor(p[0]) - bx)] === 1;
-    // A row of points from base to tip, so the leaf can fold along its middle.
-    if (midline) {
-      const [x0, y0] = axis.base; const [x1, y1] = axis.tip; const L = Math.hypot(x1 - x0, y1 - y0);
-      for (let d = step; d < L - step * 0.5; d += step) { const p = [x0 + ((x1 - x0) * d) / L, y0 + ((y1 - y0) * d) / L]; if (solid(p) && free(p)) { innerPx.push(p); taken.push(p); } }
-    }
-    if (inner) {
-      const depth = distance(fill, bw, bh, true);
-      let deepest = 0; let deep = null;
-      for (let i = 0; i < depth.length; i++) if (depth[i] > deepest) { deepest = depth[i]; deep = [(i % bw) + bx + 0.5, ((i / bw) | 0) + by + 0.5]; }
-      // Rings every step inward, each with fewer points than the one outside it.
-      for (let k = 1; k * step < deepest; k++) {
-        const ring = depth.map((v) => (v >= k * step ? 1 : 0));
-        for (const l of traceLoops(ring, bw, bh)) {
-          for (const p of shift(resample(l, step * 1.5 ** k))) if (free(p)) { innerPx.push(p); taken.push(p); }
-        }
-      }
-      if (deep && deepest > step * 0.6 && free(deep)) innerPx.push(deep);
-    }
-    cutouts.push({ name: '', basePx: axis.base, tipPx: axis.tip, outlinePx: outline, innerPx, holesPx: holes, sprouts: [], auto: true, meshMode: 'mixed', top: g.y0, left: g.x0 });
+    const shift = toPx(bx, by);
+    const outline = shift(reduceLoop(loops[0].l, outer, 1));
+    const holesPx = !holes ? [] : loops.slice(1).filter((x) => Math.sign(x.a) !== Math.sign(loops[0].a) && Math.abs(x.a) * area2 >= holeArea)
+      .map((x) => shift(reduceLoop(x.l, holePts, -1))).filter((x) => x.length >= 3);
+    const ax = axisOf(own, bw, bh, axis);
+    const [basePx, tipPx] = shift([ax.base, ax.tip]);
+    const look = (x, y) => { const X = Math.floor(x); const Y = Math.floor(y); return X >= 0 && Y >= 0 && X < bw && Y < bh ? Y * bw + X : -1; };
+    const insideBox = (x, y) => { const i = look(x, y); return i >= 0 && own[i] === 1; };
+    const lumBox = veins ? (x, y) => { const i = look(x, y); return i < 0 ? 0 : lum[(Math.floor(i / bw) + by) * w + (i % bw) + bx]; } : null;
+    const mid = shift(layMidline(insideBox, lumBox, ax.base, ax.tip, inner, 1));
+    const L = Math.hypot(tipPx[0] - basePx[0], tipPx[1] - basePx[1]);
+    const innerPx = clearOf(mid, outline, holesPx, Math.min(medianEdge(outline), L / (inner + 1)) * 0.3);
+    cutouts.push({ name: '', basePx, tipPx, outlinePx: outline, innerPx, midPts: innerPx.length, holesPx, sprouts: [], auto: true, meshMode: 'mixed', top: g.y0, left: g.x0 });
   }
   cutouts.sort((p, q) => p.top - q.top || p.left - q.left);
-  return cutouts.map(({ top, left, ...c }, i) => meshAs({ ...c, name: `Leaf ${i + 1}` }, w, h));
+  return cutouts.map(({ top, left, ...c }, i) => meshAs({ ...c, name: `Leaf ${i + 1}` }, W, H));
 }
 
 const edgeDist = (poly, x, y) => {
@@ -245,7 +349,7 @@ const edgeDist = (poly, x, y) => {
 // Detects one cutout again with new settings: only the picture inside its outline (and a little around it) counts,
 // and the biggest leaf found there becomes its new shape. Its id, name, pivot, sprouts and LODs stay. Null if none.
 export function redetectCutout(img, cut, o = {}) {
-  const margin = Math.max(4, (o.segment ?? 24) / 2);
+  const margin = 8;
   const pad = Math.ceil(margin + Math.max(0, o.padding ?? 2) + 2);
   let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
   for (const [x, y] of cut.outlinePx) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
@@ -267,8 +371,9 @@ export function redetectCutout(img, cut, o = {}) {
   const size = (c) => Math.abs(c.outlinePx.reduce((s, p, i, a) => { const q = a[(i + 1) % a.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0));
   const best = found.reduce((a, b) => (size(b) > size(a) ? b : a));
   const shift = (pts) => pts.map(([x, y]) => [x + x0, y + y0]);
-  return meshAs({
-    ...cut, outlinePx: shift(best.outlinePx), innerPx: shift(best.innerPx), holesPx: best.holesPx.map(shift),
+  // The middle is laid again from this cutout's own pivot and tip, which stay.
+  return meshAs(relayMidline(img, {
+    ...cut, outlinePx: shift(best.outlinePx), innerPx: [], midPts: 0, holesPx: best.holesPx.map(shift),
     faces: null, deform: undefined, auto: true, meshMode: cut.meshMode || 'mixed',
-  }, img.width, img.height);
+  }, { inner: 6, ...o }), img.width, img.height);
 }

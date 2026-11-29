@@ -1,9 +1,11 @@
 // The 3D view: a transparent WebGL layer drawn over the node graph. It renders only when something changes.
+import { kindOfSlot } from '../leaf/mapadjust.js';
 import * as THREE from 'three';
 import { facesOf } from './quads.js';
 import { doc } from './doc.js';
 import { ShaderChunk } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { threeTexture, threeMap, solidMap } from './textures.js';
 import { gustAt, WIND_STRIDE } from '../engine/wind.js';
 import { snowAt } from '../engine/life.js';
@@ -111,10 +113,11 @@ export class Viewport {
     this.slow = 0;
 
     // Image-based light gives metal and glossy surfaces something to reflect; the hemisphere keeps undersides lit.
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
-    this.scene.add(new THREE.HemisphereLight(0xeef4ff, 0x58503c, 0.7));
+    this.envs = new Map();
+    this.sceneLook = { env: 'studio', bg: false, rot: 0 };
+    this.scene.environment = this.envTexture('studio');
+    this.hemi = new THREE.HemisphereLight(0xeef4ff, 0x58503c, 0.7);
+    this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight(0xfff4e0, 3.2);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -128,6 +131,10 @@ export class Viewport {
     this.floor = new THREE.Mesh(new THREE.CircleGeometry(1, 72), new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }));
     this.floor.rotation.x = -Math.PI / 2; this.floor.renderOrder = -1;
     this.scene.add(this.floor);
+    // The grid is drawn per pixel from the ground's own position, so it stays sharp at any ground size.
+    this.grid = new THREE.Mesh(new THREE.CircleGeometry(1, 72), gridMaterial());
+    this.grid.rotation.x = -Math.PI / 2; this.grid.position.y = 0.02; this.grid.renderOrder = -1;
+    this.scene.add(this.grid);
     this.groundLook = { on: true, color: '#3a4a30', opacity: 0.35, size: 200, shadow: true, grid: true };
     this.setGround(this.groundLook);
 
@@ -422,10 +429,12 @@ export class Viewport {
     if (mat) return mat;
     const leaf = m.kind === 'leaf';
     const aniso = this.renderer.capabilities.getMaxAnisotropy() > 4 ? 8 : 4;
-    const data = (name, ch = null) => (name ? threeMap(name, ch, doc.assets, () => this.invalidate(), aniso) : null);
-    const map = mm.texture ? threeTexture(mm.texture, doc.assets, () => this.invalidate(), aniso) : null;
+    // A slot's own settings (Map settings in the material editor) are worked into its picture here.
+    const adj = (slot) => { const a = mm.adjust?.[slot]; return a ? { kind: kindOfSlot(slot), a, color: slot === 'normalMap' ? mm.texture : null, ...(slot === 'normalMap' && mm.opacityMap ? { mask: mm.opacityMap, maskCh: mm.opacityCh || 'A' } : {}) } : null; };
+    const data = (name, ch = null, slot = null) => (name ? threeMap(name, ch, doc.assets, () => this.invalidate(), aniso, slot && adj(slot)) : null);
+    const map = mm.texture ? threeTexture(mm.texture, doc.assets, () => this.invalidate(), aniso, adj('texture')) : null;
     // The diffuse alpha already carries opacity when both slots name the same image.
-    const opacity = mm.opacityMap === mm.texture && mm.opacityCh === 'A' ? null : data(mm.opacityMap, mm.opacityCh);
+    const opacity = mm.opacityMap === mm.texture && mm.opacityCh === 'A' ? null : data(mm.opacityMap, mm.opacityCh, 'opacityMap');
     // Wiremesh shows the bare faces: no picture, no cutout, no see-through.
     const solid = shade === 'wiremesh';
     const cut = !solid && !!((leaf && map) || mm.opacityMap);
@@ -448,9 +457,9 @@ export class Viewport {
     } else {
       mat = new THREE.MeshStandardMaterial({
         ...common, color: mm.color, roughness: mm.roughness, metalness: 0, vertexColors: true,
-        roughnessMap: data(mm.roughMap, mm.roughCh), aoMap: mm.aoMap ? data(mm.aoMap, mm.aoCh) : mm.aoColor ? solidMap(mm.aoColor) : null, aoMapIntensity: mm.aoAmount ?? 1,
+        roughnessMap: data(mm.roughMap, mm.roughCh, 'roughMap'), aoMap: mm.aoMap ? data(mm.aoMap, mm.aoCh, 'aoMap') : mm.aoColor ? solidMap(mm.aoColor) : null, aoMapIntensity: mm.aoAmount ?? 1,
       });
-      if (mm.normalMap) { mat.normalMap = data(mm.normalMap); mat.normalScale.setScalar(mm.normalScale ?? 1); }
+      if (mm.normalMap) { mat.normalMap = data(mm.normalMap, null, 'normalMap'); mat.normalScale.setScalar(mm.normalScale ?? 1); }
       else if (mm.normalColor) mat.normalMap = solidMap(mm.normalColor);
       else if (!leaf && map) { mat.bumpMap = map; mat.bumpScale = 1.4; }
     }
@@ -467,7 +476,7 @@ export class Viewport {
     const sss = new THREE.Color().setRGB(...[1, 3, 5].map((k) => parseInt((mm.sssColor || '#000000').slice(k, k + 2), 16) / 255), THREE.LinearSRGBColorSpace);
     const hasSss = shade === 'pbr' && (mm.sssMap || sss.r + sss.g + sss.b > 0);
     if (hasSss) defines.SSS = 1;
-    const sssMap = hasSss ? data(mm.sssMap, mm.sssCh) : null;
+    const sssMap = hasSss ? data(mm.sssMap, mm.sssCh, 'sssMap') : null;
     if (sssMap) defines.SSS_MAP = 1;
     if (hasSss && mm.sssMap && sss.r + sss.g + sss.b === 0) sss.setRGB(1, 1, 1);
     mat.defines = { ...mat.defines, ...defines };
@@ -639,7 +648,7 @@ export class Viewport {
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.customDepthMaterial = this.depthMaterial(m.kind === 'leaf' ? mesh.material.map : null);
       this.scene.add(mesh);
-      mesh.visible = this.mode === 'mesh';
+      mesh.visible = this.mode === 'mesh' && !this.cards;
       this.meshes.push(mesh);
     }
     if (this.shading === 'wind') this.windView();
@@ -732,7 +741,8 @@ export class Viewport {
 
   setMode(mode) {
     this.mode = mode;
-    for (const m of this.meshes) m.visible = mode === 'mesh';
+    for (const m of this.meshes) m.visible = mode === 'mesh' && !this.cards;
+    if (this.cards) this.cards.visible = mode === 'mesh';
     if (this.lines) this.lines.visible = mode === 'lines';
     this.showGround();
     this.maskDirty = true;
@@ -762,17 +772,87 @@ export class Viewport {
     this.floor.position.set(0, 0, 0); this.ground.position.set(0, 0.05, 0);
     this.floor.material.opacity = +g.opacity;
     this.floor.material.map?.dispose();
-    this.floor.material.map = groundTexture(g.color, r, g.grid);
+    this.floor.material.map = groundTexture(g.color);
     this.floor.material.needsUpdate = true;
+    this.grid.scale.setScalar(r);
+    this.grid.material.uniforms.uOpacity.value = +g.opacity;
     this.showGround();
+  }
+
+  // The baked cards (from Cards bake) in place of the plant, as the last LOD; null brings the plant back.
+  // c: { mesh: { position, normal, uv, index }, diffuse: canvas }.
+  showCards(c) {
+    if (c === this.cardsFrom) return;
+    this.cardsFrom = c;
+    if (this.cards) { this.scene.remove(this.cards); this.cards.geometry.dispose(); this.cards.material.map?.dispose(); this.cards.material.dispose(); this.cards = null; }
+    if (c) {
+      const g = new THREE.BufferGeometry();
+      for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2]]) g.setAttribute(k, new THREE.BufferAttribute(c.mesh[k], n));
+      g.setIndex(new THREE.BufferAttribute(c.mesh.index, 1));
+      const map = new THREE.CanvasTexture(c.diffuse); map.colorSpace = THREE.SRGBColorSpace;
+      // The picture already has its light in it, so it shows as it is.
+      this.cards = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map, alphaTest: 0.32, side: THREE.DoubleSide, toneMapped: false }));
+      this.cards.visible = this.mode === 'mesh';
+      this.scene.add(this.cards);
+    }
+    for (const m of this.meshes) m.visible = this.mode === 'mesh' && !this.cards;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.maskDirty = true;
+    this.invalidate();
   }
 
   showGround() {
     const g = this.groundLook; const on = this.mode === 'mesh';
     this.floor.visible = on && g.on && +g.opacity > 0;
+    this.grid.visible = this.floor.visible && !!g.grid;
     this.ground.visible = on && g.shadow && this.renderer.shadowMap.enabled;
     // Not while the view is still being made: its frame loop isn't bound yet.
     if (Object.hasOwn(this, 'loop')) this.invalidate();
+  }
+
+  // The light the plant reflects: a soft studio, a clear sky lit from the sun's side, or an overcast sky. Made once each.
+  envTexture(kind) {
+    if (kind === 'none') return null;
+    const key = kind === 'sky' ? `sky${Math.round(Math.atan2(this.sunDir?.x || 0, this.sunDir?.z || 1) * 20)}` : kind;
+    if (this.envs.has(key)) return this.envs.get(key);
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    let tex;
+    if (kind === 'studio') tex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    else {
+      const scene = new THREE.Scene();
+      const sky = new Sky(); sky.scale.setScalar(1000);
+      const u = sky.material.uniforms;
+      const clear = kind === 'sky';
+      u.turbidity.value = clear ? 3 : 14; u.rayleigh.value = clear ? 1.2 : 3; u.mieCoefficient.value = clear ? 0.004 : 0.03; u.mieDirectionalG.value = clear ? 0.8 : 0.4;
+      const d = (this.sunDir || new THREE.Vector3(0.4, 1, 0.6)).clone().normalize();
+      u.sunPosition.value.set(d.x, clear ? Math.max(0.25, d.y * 0.5) : 0.9, d.z);
+      scene.add(sky);
+      tex = pmrem.fromScene(scene, 0).texture;
+    }
+    pmrem.dispose();
+    this.envs.set(key, tex);
+    return tex;
+  }
+
+  // Scene settings (Settings › View › Scene): environment light and whether it shows behind the plant, its turn,
+  // tone mapping, the sun and sky lights, and how sharp the shadows are.
+  setScene(o) {
+    const env = o.sceneEnv || 'studio';
+    this.sceneLook = { env, bg: !!o.sceneBg, rot: +o.envRot || 0 };
+    const tex = this.envTexture(env);
+    this.scene.environment = tex;
+    this.scene.background = this.sceneLook.bg && tex ? tex : null;
+    this.scene.backgroundBlurriness = 0.35;
+    this.scene.environmentRotation.y = this.scene.backgroundRotation.y = (this.sceneLook.rot * Math.PI) / 180;
+    this.renderer.toneMapping = { aces: THREE.ACESFilmicToneMapping, agx: THREE.AgXToneMapping, neutral: THREE.NeutralToneMapping, none: THREE.NoToneMapping }[o.toneMap || 'neutral'] ?? THREE.NeutralToneMapping;
+    this.sun.intensity = +(o.sunPower ?? 3.2);
+    this.sun.color.set(o.sunColor || '#fff4e0');
+    this.hemi.intensity = +(o.skyLight ?? 0.7);
+    const res = Math.max(512, Math.min(4096, +o.shadowRes || 2048));
+    if (this.sun.shadow.mapSize.x !== res) { this.sun.shadow.mapSize.set(res, res); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
+    this.renderer.shadowMap.needsUpdate = true;
+    for (const m of this.materials.values()) m.needsUpdate = true;
+    this.invalidate();
   }
 
   setLook(exposure, env) {
@@ -936,14 +1016,16 @@ export class Viewport {
   // opts.hide lists extra helpers to leave out; opts.filter(imageData) post-processes the pixels.
   renderImage(size = 2048, opts = {}) {
     const W = Math.round(opts.width || size); const H = Math.round(opts.height || size);
-    const keep = { rect: this.rect, bias: this.bias, biasY: this.biasY, sel: doc.sel, target: this.orbit.target.clone(), dist: this.orbit.dist, ground: this.ground.visible, floor: this.floor.visible, clear: this.renderer.getClearColor(new THREE.Color()), alpha: this.renderer.getClearAlpha(), map: this.floor.material.map, preview: this.preview.visible };
+    const keep = { rect: this.rect, bias: this.bias, biasY: this.biasY, sel: doc.sel, target: this.orbit.target.clone(), dist: this.orbit.dist, ground: this.ground.visible, floor: this.floor.visible, grid: this.grid.visible, bg: this.scene.background, clear: this.renderer.getClearColor(new THREE.Color()), alpha: this.renderer.getClearAlpha(), preview: this.preview.visible };
     const hidden = [...this.helpers, this.lines, ...(opts.hide || [])].filter((o) => o?.visible);
     for (const o of hidden) o.visible = false;
     this.preview.visible = false;
     this.scale.group.visible = false;
     if (opts.figure) this.scale.update(this.box, opts.figure, this.units, this.figures);
-    if (opts.ground === false) { this.ground.visible = false; this.floor.visible = false; }
-    if (opts.grid === false && this.floor.visible) { const g = this.groundLook || {}; this.floor.material.map = groundTexture(g.color || '#3a4a30', this.floor.scale.x, false); this.floor.material.needsUpdate = true; }
+    if (opts.ground === false) { this.ground.visible = false; this.floor.visible = false; this.grid.visible = false; }
+    if (opts.grid === false) this.grid.visible = false;
+    // opts.sceneBg: the scene's environment behind the plant (see-through when there is none).
+    this.scene.background = opts.sceneBg ? this.envTexture(this.sceneLook.env) : null;
     if (opts.bg) this.renderer.setClearColor(opts.bg, 1);
     doc.sel = new Set();
     this.highlight();
@@ -967,8 +1049,8 @@ export class Viewport {
     } else url = this.canvas.toDataURL('image/png');
     for (const o of hidden) o.visible = true;
     this.preview.visible = keep.preview;
-    if (this.floor.material.map !== keep.map) { this.floor.material.map.dispose(); this.floor.material.map = keep.map; this.floor.material.needsUpdate = true; }
-    this.ground.visible = keep.ground; this.floor.visible = keep.floor;
+    this.ground.visible = keep.ground; this.floor.visible = keep.floor; this.grid.visible = keep.grid;
+    this.scene.background = keep.bg;
     this.renderer.setClearColor(keep.clear, keep.alpha);
     doc.sel = keep.sel;
     this.scale.update(this.box, this.scaleShow, this.units, this.figures);
@@ -995,24 +1077,36 @@ function nodeColor(id) {
   return `#${new THREE.Color().setHSL((h % 360) / 360, 0.55, 0.55).getHexString()}`;
 }
 
-// The ground's picture: its color fading out toward the rim, with a faint 10 cm grid that fades with it.
-function groundTexture(color, radius, grid) {
+// The ground's picture: its color fading out toward the rim.
+function groundTexture(color) {
   const S = 512; const c = document.createElement('canvas'); c.width = c.height = S;
   const g = c.getContext('2d');
-  if (grid) {
-    const step = (S / (radius * 2)) * 10;
-    g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1;
-    if (step >= 3) for (let x = S / 2 % step; x < S; x += step) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, S); g.moveTo(0, x); g.lineTo(S, x); g.stroke(); }
-  }
-  g.globalCompositeOperation = 'destination-over';
   g.fillStyle = color; g.fillRect(0, 0, S, S);
-  // Fade both color and grid out toward the edge.
+  // Fade out toward the edge.
   g.globalCompositeOperation = 'destination-in';
   const fade = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
   fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(0.55, 'rgba(0,0,0,.85)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = fade; g.fillRect(0, 0, S, S);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
+}
+
+// The faint ground grid: 10 cm lines and brighter 1 m lines, one pixel wide whatever the zoom (from the screen-space
+// rate of change), fading out where lines would crowd together and toward the rim, like the ground.
+function gridMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { uOpacity: { value: 0.55 } }, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: 'varying vec2 vW; varying float vR; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xz; vR = length(position.xy); gl_Position = projectionMatrix * viewMatrix * w; }',
+    fragmentShader: `uniform float uOpacity; varying vec2 vW; varying float vR;
+      float lines(float step) { vec2 c = vW / step; vec2 d = max(fwidth(c), 1e-5); vec2 g = abs(fract(c - 0.5) - 0.5) / d;
+        return (1.0 - min(min(g.x, g.y), 1.0)) * (1.0 - smoothstep(0.12, 0.35, max(d.x, d.y))); }
+      void main() {
+        float a = max(lines(10.0) * 0.55, lines(100.0) * 0.8);
+        float fade = vR < 0.55 ? mix(1.0, 0.85, vR / 0.55) : mix(0.85, 0.0, (vR - 0.55) / 0.45);
+        gl_FragColor = vec4(1.0, 1.0, 1.0, a * fade * uOpacity);
+        if (gl_FragColor.a < 0.003) discard;
+      }`,
+  });
 }
 
 function dilate(src, tmp, out, w, h, r) {

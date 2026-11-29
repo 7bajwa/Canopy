@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Canopy help
+    url: https://7bajwa.github.io/Canopy/docs/index.html
+    about: The node reference and guide.

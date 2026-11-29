@@ -15,6 +15,9 @@ once loaded, with builds for Windows and Android, and exports game-ready meshes 
 [Android (.apk)](https://github.com/7bajwa/Canopy/releases/latest/download/Canopy-Android.apk) ·
 [all releases](https://github.com/7bajwa/Canopy/releases)
 
+> **Still growing:** Canopy is being built in the open and its engine still changes. A new version can change or break
+> plants made with an older one; Canopy tells you when a file comes from another version. Keep your exports.
+
 **Documentation:** [the node reference and guide](https://7bajwa.github.io/Canopy/docs/index.html).
 
 | Welcome | Settings |
@@ -87,7 +90,7 @@ whole plant).
 
 **Spline**: Length, **Segments** (Relative: a point every *Segment length*, so longer lines get more; Absolute: every
 line gets the same *Segment count*), the wire color in the view, and a stack of modifiers: noise, gravity, random and
-radial bends, spirals, collisions with the floor or objects, and **Avoid intersections** (push a line aside from lines
+bends, spirals, collisions with the floor or objects, and **Avoid** (push a line aside from lines
 grown before it, trim it where it touches, or prune it).
 
 **Placement**: Where lines start:
@@ -114,7 +117,7 @@ leaves together (a palm frond's stem and blades); the tube can then have its own
   (the base of each leaf wraps onto its branch).
 - *Mesh modifiers*: noise (with variation per piece and a curve from base to tip), displacement, inflate, wave, jitter, smooth, subdivide, ripple, **Thickness** (gives a leaf
   a back and sides; pinch the side columns only, with separate upper and lower profiles across the leaf) and
-  **Avoid intersections** (push points out along their normals, or prune leaves and pieces that run into others).
+  **Avoid** (push points out along their normals, or prune leaves and pieces that run into others).
 
 **Material**: The scene material (color, texture, normal, roughness, opacity, translucency), color variation,
 vertex colors (baked ambient occlusion, gradients along the length and by height) and UVs: tiling, offset, flip,

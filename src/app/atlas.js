@@ -1,10 +1,13 @@
 // The leaf cutout editor. It opens on the texture in use: detect leaves or add meshes, then drag points, the pivot and sprouts directly.
-import { contourCutouts, redetectCutout } from '../leaf/contour.js';
+import { redetectCutout, relayMidline } from '../leaf/contour.js';
+import { kindOfSlot, isPlain } from '../leaf/mapadjust.js';
+import { trimRect } from '../leaf/cutout.js';
+import { detectCutouts } from './detect.js';
 import { Cut3D } from './cut3d.js';
 import { fitCutout, cutoutsFromImage, meshAs, leafFromLine, addOutlinePoint, addInnerPoint, removeCutoutPoint } from '../leaf/cutout.js';
-import { doc, setParam, commit, changed } from './doc.js';
+import { doc, setParam, commit, changed, on } from './doc.js';
 import { clone } from '../graph/schema.js';
-import { atlasPixels, textureSource, textureChoices, atlasChoices } from './textures.js';
+import { atlasPixels, slotPixels, textureSource, textureChoices, atlasChoices } from './textures.js';
 import { el, numberField, checkField, selectField } from './fields.js';
 import { sproutFromPixels } from './sprout.js';
 import { readDataUrl, pickFile, downloadText } from './io.js';
@@ -12,7 +15,8 @@ import { snapBar, snapOn, snapTo, TURN_STEP, SCALE_STEP } from './snap.js';
 
 // Auto detect's settings, kept on the material.
 export const detectOpts = (p) => ({
-  threshold: +(p.threshold ?? 0.5), padding: +(p.padding ?? 2), segment: +(p.segment ?? 24), inner: p.innerRings !== false, midline: !!p.midRow, holeArea: +(p.holeArea ?? 400),
+  threshold: +(p.threshold ?? 0.5), padding: +(p.padding ?? 2), outer: +(p.outerPts ?? 24), inner: +(p.innerPts ?? 6),
+  holes: !!p.findHoles, holePts: +(p.holePts ?? 8), holeArea: +(p.holeArea ?? 400), axis: p.midAxis || 'vertical', veins: p.veins !== false,
 });
 
 export const fitOpts = (node) => ({
@@ -25,8 +29,10 @@ export const fitOpts = (node) => ({
 export async function materialPixels(m) {
   const img = await atlasPixels(m.texture, doc.assets);
   const ch = m.opacityCh || 'A';
-  if (!img || !m.opacityMap || (m.opacityMap === m.texture && ch === 'A')) return img;
-  const op = await atlasPixels(m.opacityMap, doc.assets);
+  const adj = m.adjust?.opacityMap; const kind = kindOfSlot('opacityMap');
+  const plain = !adj || isPlain(kind, adj);
+  if (!img || !m.opacityMap || (m.opacityMap === m.texture && ch === 'A' && plain)) return img;
+  const op = await (plain ? atlasPixels(m.opacityMap, doc.assets) : slotPixels(m.opacityMap, { kind, a: adj }, doc.assets));
   if (!op) return img;
   const k = 'RGBA'.indexOf(ch);
   for (let y = 0; y < img.height; y++) {
@@ -89,6 +95,8 @@ const inPoly = (poly, x, y) => {
   return inside;
 };
 
+const tip = (row, text) => { row.title = text; return row; };
+
 const segDist = (p, a, b) => {
   const dx = b[0] - a[0]; const dy = b[1] - a[1];
   const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
@@ -117,7 +125,7 @@ const lodShape = ({ id, name, enabled, lods, lod0, lodView, ...rest }) => clone(
 const HINT = {
   shape3d: 'Drag a point to move it in 3D; drag anywhere else to turn the view, scroll to zoom. With Preserve UVs on, the texture stretches with the shape; off, the point moves on the picture too.',
   select: 'Tap a mesh to pick it. Drag it, or its middle dot, to move it; drag the dot on its ring to turn and scale it. Its name (tap to rename), copy, delete and meshing sit around it.',
-  edit: 'Drag a point to move it. Drag across the mesh (or Shift-drag anywhere) to box-pick points, Shift-click to add one; drag a picked point to move them all. Click an edge or inside the picked mesh to add a point, double-click or right-click one to remove it. The red arrow is the pivot and the way the leaf points.',
+  edit: 'Drag a point to move it. Drag across the mesh (or Shift-drag anywhere) to box-pick points, Shift-click to add one; drag a picked point to move them all. Click an edge or inside the picked mesh to add a point, double-click or right-click one to remove it. The red arrow is the pivot and the way the leaf points; on a detected leaf, moving it lays the middle points again.',
   add: 'Drag from where the stem meets the leaf to its tip. A simple leaf shape appears around the line; then move its points to fit the picture.',
   hole: 'Cut a hole in the picked mesh: click around the empty space, then click the first point (or double-click, or press Enter) to close it. Escape drops it.',
   sprout: 'Click on the picked mesh to add a sprout of the level picked above, and drag to aim it. Drag a point to move it or its arrow tip to aim it. Right-click or hold a point to change its level; double-click removes it. Children with Sprouts placement grow from these.',
@@ -162,6 +170,7 @@ export class AtlasEditor {
     open.after(redo);
     root.querySelector('[data-fit]').before(snapBar('cut', ['move', 'turn', 'scale'], () => this.draw()), el('span', 'atlas-sep'));
     root.querySelector('[data-detect]').addEventListener('click', () => this.runDetect());
+    root.querySelector('[data-trim]')?.addEventListener('click', () => this.addTrim());
     root.querySelector('[data-create]').addEventListener('click', () => this.createFromPreview());
     root.querySelector('[data-clear]').addEventListener('click', () => this.clearAll());
     const undoBtn = el('button', 'mini icon'); undoBtn.title = 'Undo (Ctrl+Z)'; undoBtn.setAttribute('aria-label', 'Undo');
@@ -198,6 +207,8 @@ export class AtlasEditor {
       this.zoomAt(e.clientX - b.left, e.clientY - b.top, Math.exp(-Math.max(-200, Math.min(200, e.deltaY)) * 0.002));
     }, { passive: false });
     new ResizeObserver(() => { if (this.isOpen()) this.resize(); }).observe(c.parentElement);
+    // A change to the material's pictures (e.g. its opacity map) while open shows here straight away.
+    on('graph', () => { if (this.isOpen() && this.material && mapsKey(this.material) !== this.mapsKey) this.loadAtlas(!this.blank).then(() => this.draw()); });
   }
 
   isOpen() { return !this.root.hidden; }
@@ -279,9 +290,10 @@ export class AtlasEditor {
     this.draw();
   }
 
-  async loadAtlas() {
+  async loadAtlas(keepView = false) {
     const { node } = this;
     const m = node.params;
+    this.mapsKey = mapsKey(m);
     const pix = m.texture ? await materialPixels(m).catch(() => null) : null;
     // Without a picture the meshes are drawn by hand on a blank sheet, as big as the one they were made on.
     this.blank = !pix;
@@ -309,7 +321,7 @@ export class AtlasEditor {
     if (!this.bgImages[this.bg]) this.bg = 'albedo';
     this.markBg();
     this.resize();
-    this.fitView();
+    if (!keepView) this.fitView();
   }
 
   buildControls() {
@@ -319,10 +331,15 @@ export class AtlasEditor {
     this.controls.replaceChildren(
       numberField('Opacity threshold', o.threshold, { min: 0.01, max: 0.99 }, set('threshold')),
       numberField('Padding', o.padding, { min: 0, max: 32, unit: 'px' }, set('padding')),
-      numberField('Edge length', o.segment, { min: 4, max: 200, int: true, unit: 'px' }, set('segment')),
-      checkField('Inner points', o.inner, set('innerRings')),
-      checkField('Middle line', o.midline, set('midRow')),
-      numberField('Smallest hole', o.holeArea, { min: 0, max: 20000, int: true, unit: 'px²' }, set('holeArea')),
+      tip(numberField('Outer points', o.outer, { min: 3, max: 200, int: true }, set('outerPts')), 'How many points go around each leaf'),
+      tip(numberField('Inner points', o.inner, { min: 0, max: 100, int: true }, set('innerPts')), 'How many points go along the middle of each leaf, from its pivot to its tip. Move the pivot or tip later and they are laid again.'),
+      tip(selectField('Middle line', o.axis, [['vertical', 'Vertical'], ['horizontal', 'Horizontal'], ['auto', 'Auto']], set('midAxis')), 'Which way the middle runs: Vertical (pivot at the bottom), Horizontal (pivot on the left), or Auto (along the longest side of each leaf)'),
+      tip(checkField('Follow veins', o.veins, set('veins')), 'Inner points move onto the vein where the color picture shows one'),
+      tip(checkField('Find holes', o.holes, (v) => { set('findHoles')(v); this.buildControls(); }), 'Keep see-through holes inside a leaf as holes in its mesh'),
+      ...(o.holes ? [
+        tip(numberField('Hole points', o.holePts, { min: 3, max: 100, int: true }, set('holePts')), 'How many points go around each hole'),
+        numberField('Smallest hole', o.holeArea, { min: 0, max: 20000, int: true, unit: 'px²' }, set('holeArea')),
+      ] : []),
     );
   }
 
@@ -348,10 +365,10 @@ export class AtlasEditor {
       b.addEventListener('click', () => { this.closeMenu(); this.bg = k; this.markBg(); this.draw(); });
       m.append(b);
     }
-    document.body.append(m);
+    this.root.ownerDocument.body.append(m);
     this.menu = m;
     const away = (e) => { if (!m.contains(e.target)) this.closeMenu(); };
-    setTimeout(() => document.addEventListener('pointerdown', away, { capture: true }), 0);
+    setTimeout(() => this.root.ownerDocument.addEventListener('pointerdown', away, { capture: true }), 0);
     this.menuAway = away;
   }
 
@@ -389,7 +406,25 @@ export class AtlasEditor {
       const r = c && redetectCutout(this.pixels, c, o);
       if (r) r.sprouts = (r.sprouts || []).map((s) => sproutFromPixels(r, s.px, s.dir, s.level));
       this.preview = r ? [r] : [];
-    } else this.preview = contourCutouts(this.pixels, o);
+    } else return this.detectAway(o);
+    this.showFound();
+  }
+
+  // The whole picture is searched in a worker; only the newest search is shown. Without workers it runs here.
+  detectAway(o) {
+    const id = (this.detectId = (this.detectId || 0) + 1);
+    const btn = this.root.querySelector('[data-detect]');
+    btn.disabled = true; this.deps.status?.('Finding the leaves…');
+    const { data } = this.pixels;
+    detectCutouts(this.pixels, o).then((found) => {
+      if (id !== this.detectId) return;
+      this.preview = found; this.showFound();
+      if (found.length === 1 && !hasClear(data)) this.deps.toast('This picture has no see-through parts, so all of it became one mesh. Use a picture with transparency to find each leaf.');
+    }).catch((e) => { if (id === this.detectId) this.deps.toast(`Auto detect failed: ${e.message}`); })
+      .finally(() => { if (id === this.detectId) { btn.disabled = false; this.deps.status?.(''); } });
+  }
+
+  showFound() {
     this.root.querySelector('[data-create]').disabled = !this.preview.length;
     if (!this.preview.length) this.deps.toast(this.redoId ? 'Nothing found inside this mesh. Lower the opacity threshold.' : 'No leaves found. Lower the opacity threshold, or add a mesh by hand.');
     this.draw();
@@ -618,12 +653,12 @@ export class AtlasEditor {
       });
     }
     item('Delete', null, () => this.update(this.active, { sprouts: c.sprouts.filter((_, k) => k !== i) }));
-    document.body.append(m);
+    this.root.ownerDocument.body.append(m);
     m.querySelector('button').focus();
     this.menu = m;
     const away = (e) => { if (!m.contains(e.target)) this.closeMenu(); };
     m.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); this.closeMenu(); } });
-    setTimeout(() => document.addEventListener('pointerdown', away, { capture: true }), 0);
+    setTimeout(() => this.root.ownerDocument.addEventListener('pointerdown', away, { capture: true }), 0);
     this.menuAway = away;
   }
 
@@ -665,24 +700,24 @@ export class AtlasEditor {
       row.append(put, show);
       m.append(row);
     }
-    document.body.append(m);
+    this.root.ownerDocument.body.append(m);
     this.menu = m;
     const away = (e) => { if (!m.contains(e.target)) this.closeMenu(); };
     m.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); this.closeMenu(); } });
-    setTimeout(() => document.addEventListener('pointerdown', away, { capture: true }), 0);
+    setTimeout(() => this.root.ownerDocument.addEventListener('pointerdown', away, { capture: true }), 0);
     this.menuAway = away;
   }
 
   closeMenu() {
     if (!this.menu) return;
     this.menu.remove();
-    document.removeEventListener('pointerdown', this.menuAway, { capture: true });
+    this.root.ownerDocument.removeEventListener('pointerdown', this.menuAway, { capture: true });
     this.menu = null;
   }
 
   // ---- New meshes ----
   addMesh(shape) {
-    const made = this.remesh({ meshMode: 'mixed', ...shape, name: `Mesh ${this.cuts.length + 1}` });
+    const made = this.remesh({ meshMode: 'mixed', ...shape, name: shape.name || `Mesh ${this.cuts.length + 1}` });
     this.put('cutouts', [...this.cuts, made]);
     this.active = this.cuts.length - 1;
     this.setTool('edit');
@@ -698,6 +733,16 @@ export class AtlasEditor {
     const cx = (this.size[0] / 2 - x) / k; const cy = (this.size[1] / 2 - y) / k;
     const L = Math.min(this.pixels.height, this.size[1] / k) * 0.35;
     this.addMesh(leafFromLine([cx, cy + L / 2], [cx, cy - L / 2]));
+  }
+
+  // A trim across the whole width of the picture, an eighth of its height, in the middle of the view.
+  addTrim() {
+    if (!this.pixels || !this.size) return;
+    const { width: W, height: H } = this.pixels;
+    const mid = this.view.k > 0 ? (this.size[1] / 2 - this.view.y) / this.view.k : H / 2;
+    const cy = Math.min(H * 0.94, Math.max(H * 0.06, Number.isFinite(mid) ? mid : H / 2));
+    const n = this.cuts.filter((c) => c.trim).length + 1;
+    this.addMesh({ ...trimRect(W / 2, cy, W, H / 8), name: `Trim ${n}`, meshMode: 'quads' });
   }
 
   finishLine([x0, y0, x1, y1]) {
@@ -729,12 +774,17 @@ export class AtlasEditor {
     if (!f) return;
     let data;
     try { data = JSON.parse(await f.text()); } catch { data = null; }
+    return this.importData(data);
+  }
+
+  // Cutouts from an exported cutouts file (already parsed), added to this material. False when it held none.
+  async importData(data) {
     // Files come from outside, so only meshes with the points the editor needs get in.
     const points = (a) => Array.isArray(a) && a.every((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
     const list = data?.kind === 'cutouts' && Array.isArray(data.cutouts)
       ? data.cutouts.filter((c) => points(c?.outlinePx) && c.outlinePx.length >= 3 && points([c.basePx, c.tipPx]) && points(c.innerPx || []))
       : null;
-    if (!list?.length) { this.deps.toast('That file has no cutouts in it.'); return; }
+    if (!list?.length) { this.deps.toast('That file has no cutouts in it.'); return false; }
     if (data.asset?.url && typeof data.asset.url === 'string' && data.asset.url.startsWith('data:image/')) doc.assets[data.atlas] = { name: String(data.asset.name || 'Imported'), url: data.asset.url };
     if (typeof data.atlas === 'string' && textureSource(data.atlas, doc.assets)) {
       this.put('texture', data.atlas);
@@ -745,6 +795,7 @@ export class AtlasEditor {
     this.fillList();
     this.draw();
     this.record();
+    return true;
   }
 
   // ---- View ----
@@ -1039,7 +1090,11 @@ export class AtlasEditor {
       return;
     }
     if (d.sprout) { this.finishSprout(d); return; }
-    if (d.point && d.moved) this.saveActive(this.cut);
+    if (!d.point || !d.moved) return;
+    // A detected leaf's middle points follow its pivot and tip once they are let go.
+    const c = this.cut;
+    const relay = (d.point.kind === 'base' || d.point.kind === 'tip') && c.midPts > 0 && !this.blank;
+    this.saveActive(relay ? relayMidline(this.pixels, c, { inner: c.midPts, veins: detectOpts(this.node.params).veins }) : c);
   }
 
   // Without a drag, a new point aims away from the leaf's pivot.
@@ -1185,3 +1240,7 @@ export class AtlasEditor {
   }
 }
 
+// What the editor's pictures are made from; when it changes they are read again.
+function mapsKey(m) { return JSON.stringify([m.texture, m.opacityMap, m.opacityCh, m.adjust, m.normalMap, m.roughMap, m.aoMap, m.sssMap]); }
+
+function hasClear(data) { for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return true; return false; }

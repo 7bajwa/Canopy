@@ -100,6 +100,10 @@ export async function bakeCards(view, o) {
   return { mesh, diffuse, normal: normalMap, grid: kind.views ? { frames, cols, rows, pitch: o.pitch || 0, firstYaw: 0, stepDegrees: 360 / frames } : null };
 }
 
+// The last cards baked for the open plant, so the LOD menu can show them as its last LOD. Not saved with the file.
+let baked = null;
+export const bakedCards = () => (baked && baked.graph === doc.graph ? baked : null);
+
 export const pngBytes = (cv) => Uint8Array.from(atob(cv.toDataURL('image/png').split(',')[1]), (x) => x.charCodeAt(0));
 
 export function makeCards({ view, toast }) {
@@ -109,7 +113,11 @@ export function makeCards({ view, toast }) {
   async function bake() {
     if (!view.meshes.length || !view.box) { toast('There is no plant to bake yet.'); return; }
     const kind = CARD_KINDS[o.kind];
+    // The plant itself is photographed, not cards showing in its place.
+    view.showCards?.(null);
     const r = await bakeCards(view, o);
+    baked = { graph: doc.graph, kind: o.kind, label: kind.label, mesh: r.mesh, diffuse: r.diffuse };
+    document.dispatchEvent(new CustomEvent('canopy:cards-baked'));
     const name = safeName(doc.name);
     const files = { diffuse: { file: `${name}_cards_diffuse.png`, bytes: pngBytes(r.diffuse) }, normal: { file: `${name}_cards_normal.png`, bytes: pngBytes(r.normal) } };
     const m = r.mesh;

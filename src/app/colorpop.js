@@ -56,7 +56,9 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
   pop.append(sv, hue, head, fields);
   // Typing here never reaches the editor's shortcuts.
   pop.addEventListener('keydown', (e) => e.stopPropagation());
-  document.body.append(pop);
+  // In the window the anchor is in (a tool window can be popped out on its own).
+  const D = anchor?.ownerDocument || document; const Wn = D.defaultView || window;
+  D.body.append(pop);
 
   const hex = () => rgbToHex(...hsvToRgb(h, s, v));
   const paint = () => {
@@ -71,7 +73,7 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
     k.fillStyle = hg; k.fillRect(0, 0, W, 12);
     k.strokeStyle = '#fff'; k.lineWidth = 2; k.strokeRect((h / 360) * W - 2, 1, 4, 10);
     swatch.style.background = hex();
-    for (const f of fields.querySelectorAll('input')) if (document.activeElement !== f) f.value = f.read();
+    for (const f of fields.querySelectorAll('input')) if (D.activeElement !== f) f.value = f.read();
   };
   const changedNow = (draft) => { paint(); (draft ? onInput : onChange)?.(hex()); };
 
@@ -94,7 +96,7 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
     const i = el('input'); i.read = read; i.value = read();
     let d = null;
     i.addEventListener('pointerdown', (e) => {
-      if (document.activeElement === i) return;
+      if (D.activeElement === i) return;
       e.preventDefault(); i.setPointerCapture(e.pointerId);
       d = { x: e.clientX, v: parseFloat(read()) || 0, moved: false, drag: dragStart(e) };
     });
@@ -145,14 +147,14 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
   // Beside the box: to its right, or to its left where the right edge is too close; kept inside the window.
   const b = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
   const pw = pop.offsetWidth; const ph = pop.offsetHeight;
-  const x = b.right + 8 + pw < innerWidth ? b.right + 8 : Math.max(4, b.left - 8 - pw);
-  pop.style.left = `${x}px`; pop.style.top = `${clamp(b.top - 8, 4, innerHeight - ph - 4)}px`;
+  const x = b.right + 8 + pw < Wn.innerWidth ? b.right + 8 : Math.max(4, b.left - 8 - pw);
+  pop.style.left = `${x}px`; pop.style.top = `${clamp(b.top - 8, 4, Wn.innerHeight - ph - 4)}px`;
 
   const away = (e) => { if (!pop.contains(e.target)) close(); };
   const key = (e) => { if (e.key === 'Escape') close(); };
-  setTimeout(() => { document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', key); }, 0);
+  setTimeout(() => { D.addEventListener('pointerdown', away, true); D.addEventListener('keydown', key); }, 0);
   function close() {
-    document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', key);
+    D.removeEventListener('pointerdown', away, true); D.removeEventListener('keydown', key);
     pop.remove(); if (current === handle) current = null;
   }
   const handle = { close };
@@ -162,8 +164,8 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
 
 // Every <input type="color"> in the app opens this popup instead of the browser's picker, and still fires its
 // own input and change events, so the code behind each box stays as it was.
-export function takeOverColorInputs() {
-  document.addEventListener('click', (e) => {
+export function takeOverColorInputs(D = document) {
+  D.addEventListener('click', (e) => {
     const i = e.target.closest?.('input[type=color]');
     if (!i || i.disabled) return;
     e.preventDefault();

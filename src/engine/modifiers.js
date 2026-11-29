@@ -380,7 +380,8 @@ export const MODIFIERS = {
   Dir_Radial(ev, node, line, q) {
     const c = ev.setCtx(line, 0);
     const orient = q.orient(c) * DEG;
-    const smoothing = Math.max(0.1, q.smoothing(c));
+    // Bend over the line: its own length, so the tip turns by Angle on short and long lines alike.
+    const smoothing = Math.max(0.1, node.params.lengthBy === 'line' ? line.length || 0.1 : q.smoothing(c));
     let axis = null; const F = frameU(line);
     // The whole length bends, to the tip; its curve is the way to hold part of it straight.
     walk(line, (i, s, t, d, p, seg) => {
@@ -724,6 +725,11 @@ export const MODIFIERS = {
     if (hash(seed, line.id, 1) * 100 >= q.rate(c)) return;
     const at = clamp((q.at(c) + q.atChaos(c) * (hash(seed, line.id, 2) * 2 - 1)) / 100, 0, 1);
     if (at < 1) cutAt(line, at * line.length, true, 'none');
+  },
+
+  // Remove: a share of the lines go, with their children; a curve on it reads each line's place, first to last.
+  Dir_Remove(ev, node, line, q) {
+    if (hash(ev.h(node), line.id, 1) * 100 < q.amount(ev.setCtx(line, 0))) line.dead = true;
   },
 
   Dir_OptimizeSteps(ev, node, line, q) {

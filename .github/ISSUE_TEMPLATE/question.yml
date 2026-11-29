@@ -1,0 +1,19 @@
+name: Question or help
+description: Ask how to do something in Canopy.
+title: "[Question] "
+labels: ["question"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Your question
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Canopy version
+  - type: input
+    id: platform
+    attributes:
+      label: Platform

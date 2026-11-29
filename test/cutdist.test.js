@@ -1,4 +1,5 @@
-// Cutouts spread By curve along the parent: the first in the list at the base, the last at the tip.
+// Cutouts spread by the Spread curve along the parent: the first in the list at the base, the last at the tip;
+// a flat curve picks at random. Actual scale keeps their sizes from the picture.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Evaluator } from '../src/engine/evaluate.js';
@@ -24,11 +25,27 @@ function leaves(p) {
   return [...by.values()].sort((a, b) => a.y - b.y).map((e) => e.n);
 }
 
-test('by curve puts the first cutout at the base and the last at the tip', () => {
-  const n = leaves({ cutDist: 'by curve' });
+test('a rising Spread curve puts the first cutout at the base and the last at the tip', () => {
+  const n = leaves({});
   assert.ok(n.length >= 4, `${n.length} leaves`);
   assert.notEqual(n[0], n[n.length - 1], 'base and tip leaves use different cutouts');
-  const flip = leaves({ cutDist: 'by curve', cutCurve: { pts: [[0, 1, 's'], [1, 0, 's']] } });
+  const flip = leaves({ cutCurve: { pts: [[0, 1, 's'], [1, 0, 's']] } });
   assert.equal(flip[0], n[n.length - 1], 'a falling curve swaps them');
-  assert.deepEqual(leaves({ cutDist: 'by curve' }), n, 'same result every build');
+  assert.deepEqual(leaves({}), n, 'same result every build');
+});
+
+test('a flat Spread curve picks cutouts at random', () => {
+  const n = leaves({ cutCurve: { pts: [[0, 0.5, 's'], [1, 0.5, 's']] } });
+  assert.ok(new Set(n).size > 1, 'both cutouts show up');
+  const sorted = [...n].sort((a, b) => a - b);
+  assert.notDeepEqual(n, sorted, 'not ordered base to tip');
+});
+
+test('Actual scale measures cutouts by their real area, along their own axis', async () => {
+  const { measureCutout } = await import('../src/engine/leaves.js');
+  const big = { basePx: [50, 100], tipPx: [50, 0], outlinePx: [[0, 100], [100, 100], [100, 0], [0, 0]] };
+  const tilted = { basePx: [0, 0], tipPx: [35.36, 35.36], outlinePx: [[0, 0], [35.36, -35.36], [70.71, 0], [35.36, 35.36]] };
+  assert.equal(measureCutout(big).area, 10000);
+  assert.ok(Math.abs(measureCutout(tilted).area - 2500) < 1, 'a tilted square is measured by its real area');
+  assert.ok(Math.abs(measureCutout(tilted).span - 50) < 1, 'and along its own axis');
 });

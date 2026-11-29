@@ -530,6 +530,8 @@ export function removeCutoutPoint(c, kind, i) {
   const idx = kind === 'outline' ? i : n + i;
   const outlinePx = kind === 'outline' ? c.outlinePx.filter((_, k) => k !== i) : c.outlinePx;
   const innerPx = kind === 'inner' ? c.innerPx.filter((_, k) => k !== i) : c.innerPx || [];
+  // The first midPts inner points are a detected leaf's middle row.
+  if (kind === 'inner' && i < (c.midPts || 0)) c = { ...c, midPts: c.midPts - 1 };
   if (!c.faces) return { ...c, outlinePx, innerPx };
   // An outline corner in one face can leave it and the face stays whole. Anything else would leave a hole,
   // so those points are joined again as triangles.
@@ -595,6 +597,20 @@ export function meshAs(c, width, height) {
 }
 
 // A plain leaf outline from a pivot-to-tip line: a little longer than the line, three points down each side and a midrib.
+// A trim: a plain rectangle of the picture that tubes (stems, bark) map their UVs into, not a leaf. Its pivot sits
+// at the middle of its bottom edge and points up, like a leaf's, so it moves and turns the same way.
+export function trimRect(cx, cy, w, h) {
+  const x0 = cx - w / 2; const x1 = cx + w / 2; const y0 = cy - h / 2; const y1 = cy + h / 2;
+  return { trim: true, auto: false, sprouts: [], basePx: [cx, y1], tipPx: [cx, y0], outlinePx: [[x0, y1], [x1, y1], [x1, y0], [x0, y0]], innerPx: [] };
+}
+
+// A trim's box in UV (0..1, v up), from its points.
+export function trimBox(c) {
+  let u0 = Infinity; let u1 = -Infinity; let v0 = Infinity; let v1 = -Infinity;
+  for (const p of c.mesh?.pts || []) { u0 = Math.min(u0, p.u); u1 = Math.max(u1, p.u); v0 = Math.min(v0, p.v); v1 = Math.max(v1, p.v); }
+  return Number.isFinite(u0) ? { u0, u1, v0, v1 } : null;
+}
+
 export function leafFromLine(base, tip) {
   const L = Math.hypot(tip[0] - base[0], tip[1] - base[1]) || 1;
   const d = [(tip[0] - base[0]) / L, (tip[1] - base[1]) / L]; const p = [-d[1], d[0]];

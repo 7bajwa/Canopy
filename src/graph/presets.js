@@ -22,7 +22,7 @@ function builder() {
       return child;
     },
     link(a, aSock, b, bSock) { links.push({ id: `l${links.length + 1}`, from: a.id, fromSock: aSock, to: b.id, toSock: bSock }); },
-    done: (settings = {}) => migrateGraph({ nodes, links, groups: [], settings: { seed: 7, unitCalc: 100, segLimit: 400, maxSegments: 400000, maxLines: 150000, ...settings } }),
+    done: (settings = {}) => migrateGraph({ nodes, links, groups: [], settings: { seed: 7, lods: 3, cutoutFit: 'tip', unitCalc: 100, segLimit: 400, maxSegments: 400000, maxLines: 150000, ...settings } }),
   };
 }
 

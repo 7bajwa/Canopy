@@ -47,6 +47,10 @@ export class Evaluator {
     this.maxSegs = s.maxSegments || 400000;
     this.maxLines = s.maxLines || 150000;
     this.blendOn = s.blendOn !== false;
+    // Files before 0.50 read Whole plant curves from root to tip and placement curves from Start to End (see globalAt, placement.js).
+    this.chainV1 = s.chainCurves === 'v1';
+    // Files before 0.50 with cutouts fit the outline's full length to the line; newer ones fit base to tip (see leaves.js).
+    this.cutTip = s.cutoutFit !== 'span';
     this.nodes = new Map(graph.nodes.map((n) => [n.id, n]));
     this.linksOut = new Map();
     this.linksIn = new Map();
@@ -111,9 +115,12 @@ export class Evaluator {
     // The curve and variation icons on a value: the same idea as wiring in a Curve or Random node.
     // A value can have one curve per level of the chain: its own line, each parent, and the whole plant.
     let inner = false;
+    // along: the value changes along the line it is read on (a wired value or its own curve), not only per entity.
+    let along = !!(vl || cl);
     for (const [key, curve] of Object.entries(node.params.curves || {})) {
       if (key !== p.k && !key.startsWith(`${p.k}@`)) continue;
       inner = true;
+      if (key === p.k) along = true;
       const table = bakeCurve(curve);
       const g = f;
       const scope = key.slice(p.k.length + 1);
@@ -133,6 +140,7 @@ export class Evaluator {
         : (c) => g(c) * (1 + (vary / 100) * (hash(seed, c.lineId, salt) * 2 - 1));
     }
     f.linked = !!(vl || cl || inner);
+    f.along = along;
     return f;
   }
 
@@ -147,11 +155,16 @@ export class Evaluator {
     return 0;
   }
 
-  // How far from the root of the plant to the tip of this line.
+  // Whole plant: along the first node, where this chain grows out of it (first spawn point 0, last 1); on the
+  // first node's own lines, that line's own place among the first node's lines. One value per entity, never along it.
   globalAt(c) {
-    const [line, at] = this.chainStart(c);
+    let [line, pos] = this.chainStart(c);
     if (!line) return c.t;
-    return (line.rootDist + at * line.length) / Math.max(1e-3, line.rootDist + line.length);
+    if (this.chainV1) return (line.rootDist + pos * line.length) / Math.max(1e-3, line.rootDist + line.length);
+    // A line's own values (thickness, its modifiers) carry its own id; things placed on it carry their own keys.
+    if (c.line === line && c.lineId === line.id) pos = line.pos || 0;
+    for (; line.parent; line = line.parent) pos = line.pos || 0;
+    return pos;
   }
 
   curveFn(cn) {
@@ -667,7 +680,7 @@ export class Evaluator {
       const m = buf.finish(b, job.comps);
       if (m) {
         if (b.params.globalMods?.length) shapeAll(m, b.params.globalMods);
-        applyMeshMods(m, b.params.meshMods, this.images, this.treeCenter);
+        applyMeshMods(m, b.params.meshMods, this.images, this.treeCenter, b.params);
         if (b.params.vcAO) aoJobs.push([m, +b.params.vcAOStrength || 0.7]);
         if (b.params.cropUnder) cropJobs.push(m);
         for (const mod of b.params.meshMods || []) { if (mod.on !== false && mod.type === 'avoid') avoidJobs.push([m, mod.params || {}]); if (mod.on !== false && mod.type === 'project') projectJobs.push([m, mod.params || {}]); }

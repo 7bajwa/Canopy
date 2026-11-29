@@ -1,5 +1,6 @@
 // The Settings window, in tabs, each made of sections that fold open and shut. Notes stay to one line; the rest of
 // what a setting does is in its tooltip and in the status bar.
+import { MAP_NAMES, MAP_LABELS } from './mapnames.js';
 import { VERSION } from './updater.js';
 import { doc, regenerate, commit } from './doc.js';
 import { el, numberField, checkField, selectField } from './fields.js';
@@ -7,6 +8,7 @@ import { THEMES, THEME_KEYS, themeOf } from './themes.js';
 import { FIGURES } from './figures.js';
 import { COMMANDS, keysFor, keyOf, showKey } from './shortcuts.js';
 import { showLength } from './units.js';
+import { platformOf, cleanFolder } from './folders.js';
 
 // Each tab is an icon (its name shows on hover), so they all fit in one row.
 const ICON = {
@@ -24,6 +26,14 @@ const ICON = {
 const TABS = [['ui', 'Interface'], ['layout', 'Layout and graph'], ['view', '3D view'], ['nav', 'Navigation'], ['bar', 'Toolbar'], ['keys', 'Shortcuts'], ['render', 'Render'], ['wind', 'Wind'], ['system', 'System'], ['dev', 'Developer']];
 let tab = 'ui';
 const open = new Set(['Theme', 'Size', 'Views', 'Graph', 'Look', 'Navigation icons', 'Toolbar groups', 'Picture', 'Gusts', 'Units', 'Backups', 'AI control', 'Edit', 'Status bar', 'Tooltips', 'Scale figure']);
+
+// Mouse navigation in the style of other 3D apps: [key, name, what each button does]. Read by input.js.
+export const NAV_MAPS = [
+  ['canopy', 'Canopy', 'Middle-drag orbits, right-drag pans (Shift: the graph), the wheel zooms; a right-click on the graph adds a node.'],
+  ['blender', 'Blender', 'Middle-drag orbits the 3D view and pans the graph; Shift+middle pans, Ctrl+middle zooms, the wheel zooms.'],
+  ['maya', 'Maya', 'Alt+left orbits, Alt+middle pans, Alt+right zooms; the Canopy buttons work too.'],
+  ['max', '3ds Max', 'Middle-drag pans, Alt+middle orbits, Ctrl+Alt+middle zooms, the wheel zooms.'],
+];
 
 export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, status = () => {} } = {}) {
   const body = root.querySelector('.settings-body');
@@ -150,6 +160,15 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
     num('Environment light', 'envLight', { min: 0, max: 2 });
     check('Shadows', 'shadows');
     check('Soft glow behind the plant', 'glow');
+    head('Scene');
+    pick('Environment', 'sceneEnv', [['sky', 'Sunny'], ['studio', 'Studio'], ['overcast', 'Overcast sky'], ['none', 'None']], 'The light the plant reflects and is lit by. Sunny is a clear sky that follows the sun');
+    check('Show it behind the plant', 'sceneBg', 'Off: the graph stays behind the plant');
+    num('Turn the environment', 'envRot', { min: -180, max: 180, unit: '°' });
+    pick('Tone mapping', 'toneMap', [['neutral', 'Neutral: true to the textures'], ['agx', 'AgX: soft highlights'], ['aces', 'ACES: punchy film'], ['none', 'None']], 'How bright light is squeezed into the screen; Neutral keeps texture colors closest to what they are');
+    num('Sun strength', 'sunPower', { min: 0, max: 10 });
+    color('Sun color', 'sunColor');
+    num('Sky light', 'skyLight', { min: 0, max: 3 }, 'The soft light from above and below that keeps shadows from going black');
+    pick('Shadow detail', 'shadowRes', [[1024, 'Low'], [2048, 'Medium'], [4096, 'High']]);
     head('Gizmo and dials');
     check('Show the view gizmo', 'gizmo', 'Click an axis to look straight down it');
     num('Gizmo size', 'gizmoSize', { min: 60, max: 160, int: true, unit: 'px' });
@@ -182,6 +201,8 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
     head('Hover to open');
     check('Open by resting the pointer', 'hoverOpen', 'Node tabs, Settings tabs and folded toolbar lists open when a mouse or pen rests on them');
     num('Wait before opening', 'hoverDelay', { min: 0.1, max: 2, unit: 's' });
+    head('Pen');
+    check('Ignore the hand while drawing with a pen', 'palmReject', 'While a pen is in use, a finger or palm on a button, value or list does nothing. Hand gestures in the views still work');
     head('Entity editor');
     pick('A box picks', 'xfBox', [['touch', 'What it touches'], ['cover', 'Only what it fully covers']]);
   } else if (tab === 'bar') {
@@ -219,10 +240,14 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
     num('Rows', 'barRows', { min: 1, max: 4, int: true }, 'Or drag the corner at the end of the toolbar');
     button('Fit the toolbar to its buttons', () => { setPref('barW', null); setPref('barRows', 1); again(); });
   } else if (tab === 'keys') {
-    note('Click a key to change it, then press the new one. Esc cancels; Backspace clears.');
+    head('Mouse navigation');
+    box.open = true;
+    pick('Navigate like', 'navMap', NAV_MAPS.map(([k, l]) => [k, l]), 'Which mouse buttons orbit, pan and zoom the 3D view and the graph');
+    note(NAV_MAPS.find(([k]) => k === (prefs.navMap || 'canopy'))[2]);
+    add(el('p', 'hint', 'Shortcuts: click a key to change it, then press the new one. Esc cancels; Backspace clears.'));
     let group = '';
     for (const c of COMMANDS) {
-      if (c.group !== group) { group = c.group; add(el('div', 'key-group', group)); }
+      if (c.group !== group) { group = c.group; head(group); }
       const row = el('div', 'key-row');
       row.append(el('span', '', c.label));
       const keys = el('div', 'keys');
@@ -235,7 +260,7 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
           e.preventDefault(); e.stopPropagation();
           const k = keyOf(e);
           if (!k) return;
-          removeEventListener('keydown', listen, true);
+          (root.ownerDocument.defaultView || window).removeEventListener('keydown', listen, true);
           if (k === 'escape') { again(); return; }
           const next = k === 'backspace' || k === 'delete' ? [] : [k];
           // A key belongs to one command: it leaves any other that had it.
@@ -245,7 +270,7 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
           setPref('keys', all, c.label);
           again();
         };
-        addEventListener('keydown', listen, true);
+        (root.ownerDocument.defaultView || window).addEventListener('keydown', listen, true);
       });
       keys.append(chip);
       if (prefs.keys?.[c.id]) {
@@ -256,6 +281,7 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
       row.append(keys);
       add(row);
     }
+    box = body;
     button('Every key back to how it starts', () => { setPref('keys', {}); again(); });
   } else if (tab === 'render') {
     head('Picture');
@@ -265,7 +291,7 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
     check('Include the ground grid', 'renderGrid');
     check('Include the scale figure', 'renderFigure');
     check('Include the ground shadow', 'renderGround');
-    pick('Background', 'renderBg', [['clear', 'See-through (PNG)'], ['color', 'A color']]);
+    pick('Background', 'renderBg', [['scene', 'Scene'], ['clear', 'See-through (PNG)'], ['color', 'A color']], 'Scene: the environment from 3D view › Scene behind the plant');
     color('Background color', 'renderBgColor');
   } else if (tab === 'wind') {
     head('Gusts');
@@ -279,11 +305,41 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
     pick('System', 'units', [['metric', 'Metric'], ['imperial', 'Feet and inches']], 'Lengths are kept in centimetres; this changes how they read and type');
     if (prefs.units === 'imperial') pick('Inches as', 'unitLen', [['dec', 'Decimals (5.5")'], ['frac', 'Fractions (5 1/2")']]);
     else pick('Show lengths in', 'unitLen', [['m', 'Metres'], ['cm', 'Centimetres'], ['mm', 'Millimetres']]);
-    head('Project folder');
-    const dir = note(window.canopyApp ? 'Documents › Canopy' : window.Capacitor?.isNativePlatform?.() ? 'Documents › Canopy on this tablet' : 'Downloads, or kept in this browser');
-    window.canopyApp?.projectDir?.().then((p) => { dir.textContent = p; dir.title = p; }).catch(() => {});
+    head('Folders');
+    if (platformOf() === 'pc') {
+      // A path box with a folder button; empty means Documents › Canopy.
+      const folder = (label, key, tip) => {
+        const row = el('div', 'field folder-row'); const input = el('input'); input.type = 'text'; input.value = prefs[key] || '';
+        input.setAttribute('aria-label', label);
+        input.placeholder = 'Same as the project folder';
+        if (key === 'projectDir') window.canopyApp.docsDir?.().then((d) => { input.placeholder = d; }).catch(() => {});
+        const set = (v) => { const p = cleanFolder(v); input.value = p; setPref(key, p, label); };
+        input.addEventListener('change', () => set(input.value));
+        const b = el('button', 'mini');
+        b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>';
+        b.title = `${label}: pick a folder`; b.setAttribute('aria-label', b.title);
+        b.addEventListener('click', () => window.canopyApp.pickFolder?.(input.value || prefs.projectDir).then((p) => { if (p) set(p); }).catch(() => {}));
+        row.append(el('label', '', label), input, b);
+        add(row, tip);
+      };
+      folder('Projects', 'projectDir', 'Saving starts here, and backups go in its Backups folder. Empty: Documents › Canopy');
+      folder('Textures', 'textureFolder', 'Where exported texture files go. Empty: the same as the project folder');
+    } else note(platformOf() === 'tablet' ? 'Documents › Canopy on this tablet' : 'Downloads, or kept in this browser');
     head('Saving');
     pick('Textures', 'texturesInFile', [['embed', 'Inside the .canopy file'], ['folder', 'Beside it, in a textures folder'], ['linked', 'Where they are in your files']], 'Inside: one file. Beside: a textures folder (a .zip in a browser). Where they are: the file points at your pictures; PC app only');
+    head('Texture names');
+    add(el('p', 'hint', 'How a picture name ends picks its slot.'), 'How a picture name ends says which slot it fills (leaf_Albedo, leaf_Nrm). Maps… in the material editor uses these, and the PC app uses them to fill the other slots from the folder of a picked picture.');
+    for (const [slot, long] of Object.entries(MAP_LABELS)) {
+      // The short name on the row; the rest (Bump goes into Normal…) in the tooltip.
+      const label = long.split(' (')[0];
+      const row = el('div', 'field map-name');
+      const input = el('input'); input.type = 'text'; input.value = prefs.mapNames?.[slot] ?? MAP_NAMES[slot];
+      input.setAttribute('aria-label', `${label} names`);
+      input.addEventListener('change', () => setPref('mapNames', { ...prefs.mapNames, [slot]: input.value }, `${label} names`));
+      row.append(el('label', '', label), input);
+      add(row, `${long}: comma separated; the longest that ends a name wins`);
+    }
+    button('Put the names back', () => { setPref('mapNames', {}, 'Texture names'); again(); });
     head('Backups');
     check('Save a backup while I work', 'backupOn', 'Only when the plant changed. Canopy-YYMMDD_HHMM before the first save, <name>_YYMMDD_HHMM after');
     num('Every', 'backupMin', { min: 1, max: 120, unit: 'min' });
@@ -297,6 +353,8 @@ export function openSettings(root, prefs, setPrefRaw, { resetLayout = () => {}, 
     now.addEventListener('click', () => document.dispatchEvent(new CustomEvent('canopy:check-update')));
     add(now, 'Updates come from the Canopy releases on GitHub');
     note(`Canopy ${VERSION}`);
+    head('Privacy');
+    check('Share anonymous usage counts', 'stats', 'Off unless turned on. Which platform and version, how long a session runs and which tools get used. No names, files or anything about you');
     head('Undo');
     num('Steps to remember', 'undoSteps', { min: 5, max: 500, int: true }, 'More steps use more memory with large imported meshes');
     // These belong to the plant and save with it.

@@ -52,7 +52,7 @@ export const SURFACE_MODS = {
   noise: { ...BASE_MODS.noise, params: [nv('amp', 'Strength', 0, { unit: 'cm', abs: 5 }), nb('scale', 'Scale', 30, { unit: 'cm', min: 0.1 })] },
   displace: {
     title: 'Displacement', desc: 'Moves the surface in and out using a texture.',
-    params: [{ k: 'texture', l: 'Texture', t: 'texture', d: null }, en('channel', 'Channel', 'R', ['R', 'G', 'B', 'A']), nb('amount', 'Strength', 2, { unit: 'cm' }), nb('tile', 'Tile', 1, { min: 0.01 })],
+    params: [en('from', 'From', 'texture', ['texture', 'material'], { hint: 'Material: the Displacement map of the material, with its Mid level' }), { k: 'texture', l: 'Texture', t: 'texture', d: null, when: { from: 'texture' } }, en('channel', 'Channel', 'R', ['R', 'G', 'B', 'A'], { when: { from: 'texture' } }), nb('amount', 'Strength', 2, { unit: 'cm' }), nb('tile', 'Tile', 1, { min: 0.01 })],
   },
   inflate: BASE_MODS.inflate,
   wave: BASE_MODS.wave,
@@ -64,6 +64,10 @@ export const SURFACE_MODS = {
       nb('curl', 'Corner curl', 0.3, { min: -1, max: 1, hint: 'Rolls the corners and edges up, or down below 0.' }),
       nb('wrinkle', 'Wrinkles', 0.2, { unit: 'cm', min: 0, hint: 'Strength of small bumps over the surface.' }),
       nb('wrinkleScale', 'Wrinkle size', 2, { unit: 'cm', min: 0.1, hint: 'Smaller is finer wrinkles.' }),
+      nb('cornerFold', 'Corner folds', 0.5, { min: 0, max: 2, hint: 'Folds the corners and the tip edges over, up or down, as Amount crumples the leaf.' }),
+      nb('foldSize', 'Fold size', 2, { unit: 'cm', min: 0, hint: 'Many small creases this far apart, like an old crumpled leaf; their depth follows Amount. 0: none.' }),
+      en('where', 'Where', 'everywhere', ['everywhere', 'edges', 'tip', 'base', 'patches'], { hint: 'Crumple the whole leaf, only along its edges, toward its tip or its base, or in random patches.' }),
+      nb('patchSize', 'Patch size', 6, { unit: 'cm', min: 0.1, when: { where: 'patches' } }),
       int('seed', 'Seed', 1, { min: 0, max: 9999, sock: false }),
     ],
   },
@@ -87,7 +91,7 @@ export const SURFACE_MODS = {
     ],
   },
   avoid: {
-    title: 'Avoid intersections', desc: 'Tilts or moves each leaf or card that runs into another so it clears it, pushes points out along their normals, or removes the parts that intersect.',
+    title: 'Avoid', desc: 'Tilts or moves each leaf or card that runs into another so it clears it, pushes points out along their normals, or removes the parts that intersect.',
     params: [
       en('mode', 'Do', 'tilt', ['tilt', 'push', 'prune'], { hint: 'Tilt turns each touching leaf or card around its base, or shifts its tip over or under the other; its base stays on the joint. Push moves points out along their normals. Prune removes each piece that hits another.' }),
       en('with', 'Against', 'same node', ['same node', 'other nodes', 'everything'], { hint: 'Same node: leaves against leaves of this node. Other nodes: against branches and other parts.' }),
@@ -163,6 +167,9 @@ const material = (o = {}) => tag('material', 'mesh', [
     nv('offsetV', 'Offset V', 0, { abs: 1 }),
     nb('uvAngle', 'UV angle', 0, { unit: '°', min: -360, max: 360, hint: 'Turns the texture on the surface about the middle of the tile (a cutout: of its own patch). 90 lays it sideways.' }),
     en('uvFix', 'Fit', 'none', ['none', 'U', 'V'], { when: { meshType: 'tube' }, hint: 'U fits the texture once around the tube, V once along its whole length. None tiles both.' }),
+    en('uvTrim', 'Trims', 'off', ['off', 'auto', 'pick'], { when: { meshType: 'tube' }, hint: 'Maps the tube into a trim of its material (made in the cutout editor). Auto: the trunk takes the biggest, thinner levels the next ones' }),
+    int('uvTrimPick', 'Trim', 1, { min: 1, max: 32, when: { meshType: 'tube', uvTrim: 'pick' } }),
+    en('uvTrimTile', 'Repeats along', 'U', ['U', 'V'], { when: { meshType: 'tube', uvTrim: ['auto', 'pick'] }, hint: 'The way the trim runs across the whole picture: a wide band repeats along U, a tall one along V. Around the tube fits the trim once' }),
     nb('uvTileFrom', 'Tile from V', 0, { min: 0, max: 1, when: { meshType: 'tube' }, hint: 'The texture below this is used once at the base (where the branch blends in); above it the part up to Tile to V repeats.' }),
     nb('uvTileTo', 'Tile to V', 1, { min: 0, max: 1, when: { meshType: 'tube' } }),
     bool('flipU', 'Flip U', false),
@@ -216,8 +223,8 @@ const placement = (o = {}) => tag('place', 'place', [
   bool('gridStagger', 'Stagger rows', false, { when: { place: 'grid' }, hint: 'Shifts every other row by half a spacing, like bricks.' }),
   // Urchin: lines spread over a ball, like a sea urchin's spines
   nv('sproutRadius', 'Radius', 50, { unit: 'cm', min: 0, when: { place: 'urchin' } }),
-  nv('sproutHeight', 'Height', 100, { unit: 'cm', min: 0, when: { place: 'urchin' } }),
-  nb('sproutStart', 'Start %', 0, { min: 0, max: 100, when: { place: 'urchin' } }),
+  nv('sproutHeight', 'Height', 0, { unit: 'cm', min: 0, when: { place: 'urchin' } }),
+  nb('sproutStart', 'Start %', 70, { min: 0, max: 100, when: { place: 'urchin' } }),
   nb('sproutEnd', 'End %', 100, { min: 0, max: 100, when: { place: 'urchin' } }),
   en('sproutAlign', 'Align', 'radial', ['radial', 'axis', 'orthogonal'], { when: { place: 'urchin' } }),
   en('sproutFactor', 'Factor', 'along', ['along', 'order', 'outward'], { when: { place: 'sprouts' }, hint: 'What curves on this part run along, from 0 to 1: along the parent leaf, the order the points were placed in, or from their middle outward.' }),
@@ -233,6 +240,7 @@ const placement = (o = {}) => tag('place', 'place', [
   nv('turn', 'Spiral angle', 137.5, { unit: '°', abs: 45, when: { place: 'spline', pattern: 'spiral' } }),
   int('whorl', 'Per whorl', 3, { min: 1, max: 24, sock: false, when: { place: 'spline', pattern: 'whorl' } }),
   int('levels', 'Iterations', 1, { min: 1, max: 5, sock: false, when: { place: 'spline' } }),
+  bool('childLast', 'Children on the last iteration only', false, { when: { place: 'spline' }, hint: 'With 2 or more iterations, nodes connected to Children grow only on the lines of the last iteration.' }),
   // Mesh
   en('meshFactor', 'Factor', 'height', ['height', 'order'], { when: { place: 'mesh' }, hint: 'What curves on this part run along, from 0 to 1: bottom to top between Height from and to, or the order they are placed in.' }),
   en('meshOn', 'On the mesh', 'random', ['random', 'faces', 'vertices', 'layers'], { when: { place: 'mesh' }, hint: 'Random spreads them over the surface; Faces puts one on each face, Vertices one on each point; Layers lays rows around it from the bottom up, like roof tiles.' }),
@@ -338,23 +346,23 @@ const meshing = tag('mesh', 'mesh', [
   { k: '_atlas', l: 'Edit cutouts', t: 'action', act: 'atlas', d: null, to: null, when: { meshType: 'cutout' } },
   // The node's own order of its cutouts (ids), set in Use cutouts; null keeps the material's order.
   { k: 'cutoutOrder', t: 'data', d: null, to: null },
-  en('cutDist', 'Spread', 'random', ['random', 'by curve'], { when: { meshType: 'cutout' }, hint: 'Random picks any cutout for each leaf. By curve picks along the parent: the curve goes from base (left) to tip (right), low is the first cutout in the list, high the last.' }),
-  crv('cutCurve', 'Pick curve', { pts: [[0, 0, 's'], [1, 1, 's']] }, { when: { meshType: 'cutout', cutDist: 'by curve' } }),
-  nb('cutVary', 'Variation %', 0, { min: 0, max: 100, when: { meshType: 'cutout', cutDist: 'by curve' }, hint: 'Shifts each pick up or down the list at random.' }),
+  crv('cutCurve', 'Spread', { pts: [[0, 0, 's'], [1, 1, 's']] }, { when: { meshType: 'cutout' }, hint: 'Which cutout each leaf gets, along the parent from base (left) to tip (right): low is the first cutout in the list, high the last. A flat curve picks them at random.' }),
+  bool('actualScale', 'Actual scale', true, { when: { meshType: 'cutout' }, hint: 'Each cutout keeps the size it has in the picture next to the largest one (by area), so small leaves stay small. Off: every cutout fills the leaf length.' }),
   section('_fold', 'Deformation', { fold: true, when: { meshType: LEAFY } }),
   nv('angleAcross', 'Fold', 12, { unit: '°', abs: 45, when: { meshType: LEAFY }, hint: 'Lifts both halves up from the midrib in a V.' }),
   nv('incAcross', 'Curl', 6, { unit: '°', abs: 90, when: { meshType: LEAFY }, hint: 'Rolls the edges in (or out, below 0) as a smooth arc.' }),
-  nv('angleAlong', 'Angle', 0, { unit: '°', abs: 45, when: { meshType: LEAFY }, hint: 'Tilts the whole leaf up or down from its line at the pivot.' }),
-  nv('incAlong', 'Bend', 0, { unit: '°', abs: 90, when: { meshType: LEAFY }, hint: 'Bends the leaf along its length; the tip has turned this far.' }),
+  // Angle and Bend come from the line itself now (its Angle and its modifiers); these stay for older files.
+  nv('angleAlong', 'Angle', 0, { unit: '°', abs: 45, legacy: true, when: { meshType: LEAFY }, hint: 'Tilts the whole leaf up or down from its line at the pivot. Retired: use the line instead.' }),
+  nv('incAlong', 'Bend', 0, { unit: '°', abs: 90, legacy: true, when: { meshType: LEAFY }, hint: 'Bends the leaf along its length. Retired: use a Bend modifier on the line instead.' }),
   nv('leafTwist', 'Twist', 0, { unit: '°', abs: 180, when: { meshType: LEAFY }, hint: 'Turns the leaf around its midrib, more toward the tip.' }),
   section('_lsurf', 'Faces and normals', { fold: true, when: { meshType: LEAFY } }),
   bool('flip', 'Flip normals', false, { when: { meshType: LEAFY } }),
   bool('twoSided', '2-sided (for games)', false, { when: { meshType: LEAFY } }),
   nb('softNormals', 'Soft canopy normals', 0.35, { min: 0, max: 1, when: { meshType: LEAFY } }),
-  // Noise stays at the top of the stack and can't be removed; it does nothing until its strength is raised.
+  // Noise starts in the stack like any modifier: it can be turned off, moved and removed.
   {
     k: 'meshMods', l: 'Mesh modifiers', t: 'mods', set: 'surface', when: { meshType: ['tube', 'leaf', 'cutout'] },
-    d: [newMod('noise', 'noise', { amp: 0, scale: 30 }, { fixed: true })],
+    d: [newMod('noise', 'noise', { amp: 0, scale: 30 })],
   },
 ]);
 

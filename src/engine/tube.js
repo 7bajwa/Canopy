@@ -57,6 +57,8 @@ export class MeshBuf {
         roughMap: P.roughMap || null, roughCh: P.roughCh || 'G',
         sssColor: P.sssColor || '#000000', sssMap: P.sssMap || null, sssCh: P.sssCh || 'R',
         aoColor: P.aoColor || null, aoMap: P.aoMap || null, aoCh: P.aoCh || 'R', aoAmount: P.aoAmount ?? 1,
+        // Map settings, worked into the pictures by the view (only the slots that have some).
+        ...(P.adjust && Object.values(P.adjust).some(Boolean) ? { adjust: P.adjust } : {}),
       },
     };
     if (comps.blend) { out.uv1 = this.uv1.slice(0, this.nv * 2); out.blend = this.blend.slice(0, this.nv); }
@@ -175,7 +177,9 @@ export function computeRadii(ev, job, lines) {
   const q = ev.q(b);
   const P = b.params;
   const taper = bakeCurve(P.taper);
-  const curved = q.radius.linked;
+  // Curves read per entity (Whole plant, along a parent) and variation scale the whole tube and keep the taper;
+  // before 0.50 any of them replaced the taper.
+  const curved = q.radius.linked && (ev.chainV1 || q.radius.along);
   const minR = +P.minRadius || 0;
   const S = newSample();
   for (const line of lines) {
@@ -369,7 +373,27 @@ function uvConfig(comps) {
     tileU: P ? +P.tileU || 1 : 2, absWidth: !!P?.absWidth, width: +P?.width || 40, flipU: !!P?.flipU, offU: +P?.offsetU || 0,
     absLength: P ? !!P.absLength : true, lengthV: +P?.lengthV || 60, tileV: P ? +P.tileV || 1 : 1, flipV: !!P?.flipV, offV: +P?.offsetV || 0,
     byRadius: !!P?.scaleByRadius, match: !!P?.uvMatch, fixU: P?.uvFix === 'U', fixV: P?.uvFix === 'V', angle: +P?.uvAngle || 0, ...tileRange(P),
+    ...trimOf(P),
   };
+}
+
+// Trims: around the tube fits the trim once, along it repeats the way the trim runs across the picture.
+function trimOf(P) {
+  const boxes = P?.trims || [];
+  if (!P?.uvTrim || P.uvTrim === 'off' || !boxes.length) return {};
+  const alongU = P.uvTrimTile !== 'V';
+  const size = (b) => (alongU ? b.v1 - b.v0 : b.u1 - b.u0);
+  return { fixU: true, flipU: false, offU: 0, angle: 0, trim: { alongU, pick: P.uvTrim === 'pick' ? Math.max(1, +P.uvTrimPick || 1) : 0, boxes: [...boxes].sort((a, b) => size(b) - size(a)), order: boxes } };
+}
+
+// Moves a line's tube UVs (u around 0..1, v along) into its trim. Auto: the trunk takes the biggest band, each
+// level after the next one; Pick: the trim by its number in the cutout editor.
+export function trimUv(uv, from, to, trim, level) {
+  const b = trim.pick ? trim.order[Math.min(trim.order.length, trim.pick) - 1] : trim.boxes[Math.min(trim.boxes.length - 1, Math.max(0, level | 0))];
+  for (let i = from; i < to; i++) {
+    const a = Math.min(1, Math.max(0, uv[i * 2])); const v = uv[i * 2 + 1];
+    if (trim.alongU) { uv[i * 2] = v; uv[i * 2 + 1] = b.v0 + a * (b.v1 - b.v0); } else { uv[i * 2] = b.u0 + a * (b.u1 - b.u0); uv[i * 2 + 1] = v; }
+  }
 }
 
 // Tile range: V below `from` is a unique base mapped once; above it the texture's from..to band repeats.
@@ -807,7 +831,7 @@ export function buildCylinders(ev, buf, job, lines) {
     };
     if (startPlanar && !j) fan(0, true);
     if (endPlanar) fan(rings - 1, false);
-    rotateUv(buf.uv, base, next, uv.angle); rotateUv(buf.uv1, base, next, uv.angle);
+    if (uv.trim) { trimUv(buf.uv, base, next, uv.trim, line.level); trimUv(buf.uv1, base, next, uv.trim, line.level); } else { rotateUv(buf.uv, base, next, uv.angle); rotateUv(buf.uv1, base, next, uv.angle); }
   }
 }
 

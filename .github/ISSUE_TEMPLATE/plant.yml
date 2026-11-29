@@ -1,0 +1,38 @@
+name: Plant request
+description: Ask for a plant to be added to the library.
+title: "[Plant] "
+labels: ["plant request"]
+body:
+  - type: input
+    id: plant
+    attributes:
+      label: Plant
+      description: Common name and, if you know it, the botanical name.
+      placeholder: "Japanese maple (Acer palmatum)"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options: [Tree, Shrub, Grass, Flower, Fern, Palm, Cactus or succulent, Climber, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: refs
+    attributes:
+      label: Reference photos
+      description: Photos of the whole plant, its leaves and bark help the most. Only add photos you are allowed to share.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Age, season, size or style you need (for example game-ready, low poly, autumn).
+  - type: input
+    id: version
+    attributes:
+      label: Canopy version
+  - type: input
+    id: platform
+    attributes:
+      label: Platform

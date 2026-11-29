@@ -2,7 +2,9 @@
 // (vertex color gradients, Pivot Painter 2, a vertex animation bake, a simple bone rig).
 import * as THREE from 'three';
 import { el, numberField, checkField, selectField } from './fields.js';
-import { doc } from './doc.js';
+import { doc, selected } from './doc.js';
+import { saveFiles } from './texout.js';
+import { platformOf, textureFolder, cleanFolder } from './folders.js';
 import { facesOf } from './quads.js';
 import { writeFbx } from './fbx.js';
 import { writeUsd } from './usd.js';
@@ -39,7 +41,8 @@ export function openExport(view, toast, batch = null) {
   }
   const card = el('div', 'settings-card export-card');
   const body = el('div', 'settings-body');
-  const draw = () => {
+  const draw = () => { drawMain(); body.append(textureSection(toast, draw)); };
+  const drawMain = () => {
     body.replaceChildren();
     const sec = (t, on = true) => { const d = el('details', 'set-sec'); d.open = on; d.append(el('summary', '', t)); body.append(d); return d; };
     const f = sec('File');
@@ -126,11 +129,95 @@ export function openExport(view, toast, batch = null) {
   row.append(cancel, go);
   const addon = el('a', 'hint', 'Get the Blender add-on (Canopy Bridge)');
   addon.href = './blender/canopy_blender.py'; addon.download = 'canopy_blender.py';
-  card.append(el('h2', '', 'Export'), body, row, addon);
+  const head = el('h2', '', 'Export'); const x = el('button', 'win-x', '✕'); x.title = 'Close'; x.setAttribute('aria-label', 'Close');
+  x.addEventListener('click', () => { root.hidden = true; }); head.append(x);
+  card.append(head, body, row, addon);
   root.replaceChildren(card);
   movable(card, card.querySelector('h2'), 'export');
   root.hidden = false;
   go.focus();
+}
+
+// ---- Export textures: the pictures the materials use, as files ----
+const texOpts = { only: false, off: new Set() };
+
+// Every picture the materials read (each once), with the materials that read it. only: materials of the picked nodes.
+export function textureList(materials, assets, pickedMats = null) {
+  const rows = new Map();
+  for (const m of materials || []) {
+    if (pickedMats && !pickedMats.has(m.id)) continue;
+    for (const v of Object.values(m)) {
+      if (typeof v !== 'string' || !assets?.[v]?.url) continue;
+      const r = rows.get(v) || { id: v, name: assets[v].name || v, mats: [] };
+      if (!r.mats.includes(m.name)) r.mats.push(m.name);
+      rows.set(v, r);
+    }
+  }
+  return [...rows.values()];
+}
+
+// A file name for each picture, each one different, with its picture's own ending.
+function fileNames(rows, assets) {
+  const used = new Set();
+  return rows.map((r) => {
+    const ext = /^data:image\/(png|jpeg|webp)/.exec(assets[r.id].url)?.[1]?.replace('jpeg', 'jpg') || 'png';
+    const base = safeName(String(r.name).replace(/\.\w+$/, ''));
+    let file = `${base}.${ext}`;
+    for (let k = 2; used.has(file); k++) file = `${base}-${k}.${ext}`;
+    used.add(file);
+    return file;
+  });
+}
+
+function textureSection(toast, redraw) {
+  const d = el('details', 'set-sec');
+  d.open = texOpts.open ?? false;
+  d.addEventListener('toggle', () => { texOpts.open = d.open; });
+  d.append(el('summary', '', 'Export textures'));
+  const picked = texOpts.only ? new Set(selected().flatMap((n) => [n.params?.material, n.params?.tubeMaterial]).filter(Boolean)) : null;
+  const rows = textureList(doc.graph.materials, doc.assets, picked);
+  const only = checkField('Only the picked nodes', texOpts.only, (v) => { texOpts.only = v; texOpts.open = true; redraw(); });
+  only.title = 'Lists only the pictures of the materials the picked nodes use';
+  d.append(only);
+  if (!rows.length) d.append(el('p', 'hint', texOpts.only ? 'The picked nodes use no pictures.' : 'No material has a picture yet.'));
+  // On PC the files go straight into the texture folder (Settings › System › Folders), or one picked here.
+  const app = platformOf() === 'pc' ? window.canopyApp : null;
+  if (app?.writeTextures) {
+    const where = el('p', 'hint', `Folder: ${texOpts.folder || '…'}`);
+    const change = el('button', 'mini', 'Change…'); change.title = 'Pick the folder the textures go into';
+    change.addEventListener('click', async () => { const p = await app.pickFolder?.(texOpts.folder); if (p) { texOpts.folder = p; where.textContent = `Folder: ${p}`; } });
+    if (!texOpts.folder) {
+      let prefs = {}; try { prefs = JSON.parse(localStorage.getItem('canopy-prefs')) || {}; } catch { /* none saved */ }
+      Promise.resolve(app.docsDir?.()).then((docs) => { texOpts.folder ||= cleanFolder(textureFolder(prefs, 'pc', docs || '')); where.textContent = `Folder: ${texOpts.folder || 'pick one'}`; }).catch(() => {});
+    }
+    const line = el('div', 'td-row'); line.append(where, change); d.append(line);
+  }
+  const go = el('button', 'wide', 'Export textures');
+  const count = () => { const n = rows.filter((r) => !texOpts.off.has(r.id)).length; go.disabled = !n; go.textContent = n ? `Export ${n} texture${n > 1 ? 's' : ''}` : 'Export textures'; };
+  for (const r of rows) {
+    const row = el('label', 'field check'); row.title = `Used by ${r.mats.join(', ')}`;
+    const box = el('input'); box.type = 'checkbox'; box.checked = !texOpts.off.has(r.id);
+    box.addEventListener('change', () => { if (box.checked) texOpts.off.delete(r.id); else texOpts.off.add(r.id); count(); });
+    row.append(box, el('span', '', r.name));
+    d.append(row);
+  }
+  go.title = 'Writes the ticked pictures as files: into a folder you pick on PC, Documents/Canopy/textures on the tablet, or your downloads (a zip when there are several)';
+  go.addEventListener('click', async () => {
+    const list = rows.filter((r) => !texOpts.off.has(r.id));
+    const names = fileNames(list, doc.assets);
+    go.disabled = true;
+    try {
+      const named = [];
+      for (let i = 0; i < list.length; i++) named.push({ file: names[i], blob: await (await fetch(doc.assets[list[i].id].url)).blob() });
+      if (app?.writeTextures && !texOpts.folder) texOpts.folder = await app.pickFolder?.() || '';
+      const where = await saveFiles(named, { zipName: `${safeName(doc.name)}_textures.zip`, folder: app?.writeTextures ? texOpts.folder || null : null });
+      toast(where ? `Saved ${named.length} texture${named.length > 1 ? 's' : ''} to ${where}.` : 'Not saved.');
+    } catch (e) { console.error(e); toast(`Could not export the textures: ${e.message}`, 6000); }
+    count();
+  });
+  count();
+  d.append(go);
+  return d;
 }
 
 // ---- The plant as parts: each with its arrays, material and transform ----

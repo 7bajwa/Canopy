@@ -1,6 +1,6 @@
 // Modifiers that act on a finished tube or leaf mesh, after the lines have been wrapped.
 import { computeNormals, softNoise } from './primitive.js';
-import { bakeCurve, sampleCurve } from './math.js';
+import { bakeCurve, sampleCurve, noise3 } from './math.js';
 import { facesOf } from '../app/quads.js';
 import { projectMesh } from './project.js';
 
@@ -598,7 +598,7 @@ export const lodModOf = (mods) => (mods || []).find((x) => x.type === 'lod' && x
 // Modifiers that rebuild the mesh's points and triangles rather than move them.
 export const REBUILD = new Set(['subdivide', 'thickness', 'merge', 'remesh']);
 
-export function applyMeshMods(m, mods, images, center = [0, 0, 0]) {
+export function applyMeshMods(m, mods, images, center = [0, 0, 0], look = null) {
   const active = (mods || []).filter((x) => x.on !== false);
   if (!active.length) return;
   let V = m.position; let N = m.normal; let UV = m.uv;
@@ -654,10 +654,12 @@ export function applyMeshMods(m, mods, images, center = [0, 0, 0]) {
       if (crumple(m, P)) moved = true;
       continue;
     } else if (mod.type === 'displace' && +P.amount) {
-      const img = images?.[P.texture];
+      const own = P.from === 'material';
+      const img = images?.[own ? dispKey(look) : P.texture];
       if (!img) continue;
-      const ch = CH[P.channel] ?? 0; const tile = +P.tile || 1; const amt = +P.amount;
-      at = (i) => (sample(img, UV[i * 2] * tile, UV[i * 2 + 1] * tile, ch) - 0.5) * amt * 2;
+      const ch = CH[own ? look.dispCh : P.channel] ?? 0; const tile = +P.tile || 1; const amt = +P.amount;
+      const mid = own ? +(look.dispMid ?? 0.5) : 0.5;
+      at = (i) => (sample(img, UV[i * 2] * tile, UV[i * 2 + 1] * tile, ch) - mid) * amt * 2;
     }
     if (!at) continue;
     // Each weld group moves by its first point's amount along its normal, so seam copies stay together.
@@ -671,13 +673,19 @@ export function applyMeshMods(m, mods, images, center = [0, 0, 0]) {
   if (moved) freshNormals(m);
 }
 
-// The texture names a graph's displacement modifiers need, so they can be read before the build starts.
+// The name a displacement picture travels under: its asset, plus the material's Map settings for it when it has any.
+export const dispKey = (look) => (look?.dispMap ? look.dispMap + (look.adjust?.dispMap ? `|${JSON.stringify(look.adjust.dispMap)}` : '') : null);
+
+// The pictures a graph's displacement modifiers need ({ key, name, adjust }), so they can be read before the build starts.
 export function displacementTextures(graph) {
   const names = new Set();
   for (const n of graph.nodes) for (const mod of n.params?.meshMods || []) {
-    if (mod.type === 'displace' && mod.on !== false && mod.params?.texture) names.add(mod.params.texture);
+    if (mod.type !== 'displace' || mod.on === false) continue;
+    if (mod.params?.from === 'material') {
+      for (const id of [n.params.material, n.params.tubeMaterial]) { const m = (graph.materials || []).find((x) => x.id === id); if (m?.dispMap) names.add({ key: dispKey(m), name: m.dispMap, adjust: m.adjust?.dispMap || null }); }
+    } else if (mod.params?.texture) names.add({ key: mod.params.texture, name: mod.params.texture, adjust: null });
   }
-  return [...names];
+  return [...new Map([...names].map((x) => [x.key, x])).values()];
 }
 
 // The separate parts of a mesh, one per line (a leaf, a branch's tube with its caps), by the line each point
@@ -718,6 +726,8 @@ export function crumple(m, P = {}) {
   const V = m.position; const N = m.normal; const W = m.wind; const nv = V.length / 3;
   const amount = +(P.amount ?? 0.5); const curl = +P.curl || 0; const wr = +P.wrinkle || 0; const ws = Math.max(0.1, +P.wrinkleScale || 2);
   const seed = Math.round(+P.seed || 0); const vary = varyShare(P, 'amount', +(P.amount ?? 0.5)); const curve = P.curves?.amount ? bakeCurve(P.curves.amount) : null;
+  // Older crumples (saved without these) had no corner folds or small folds.
+  const corner = +(P.cornerFold ?? 0); const fs = +(P.foldSize ?? 0); const where = P.where || 'everywhere'; const ps = Math.max(0.1, +P.patchSize || 6);
   if (!nv || !(amount || vary || curl || wr)) return false;
   const wind = W && W.length >= nv * 3;
   // Without wind data, parts are joined across UV seams too (by place), so a seam cannot tear open.
@@ -750,15 +760,27 @@ export function crumple(m, P = {}) {
     const amt = amount * (1 + vary * (rnd(p, 0) * 2 - 1));
     // Three creases at random angles and places; each folds the part beyond it up or down.
     const folds = [0, 1, 2].map((k) => { const th = rnd(p, k + 1) * Math.PI; return [Math.cos(th), Math.sin(th), 0.25 + rnd(p, k + 4) * 0.6, (rnd(p, k + 7) < 0.5 ? -1 : 1) * (0.5 + rnd(p, k + 10))]; });
+    // Each tip corner folds over along a diagonal, up or down, by its own amount.
+    const corners = [-1, 1].map((sg, k) => [sg, (rnd(p, k + 13) < 0.5 ? -1 : 1) * (0.6 + rnd(p, k + 15) * 0.6)]);
+    const reach = 0.15 + 0.3 * Math.min(1, corner);
     for (const v of list) {
       const r = rel(v); const s = Math.max(0, dot(r, a) / L); const x = dot(r, side) / H;
       const k = curve ? amt * sampleCurve(curve, Math.min(1, s)) : amt;
+      const px = V[v * 3]; const py = V[v * 3 + 1]; const pz = V[v * 3 + 2];
+      // Where it crumples: the whole leaf, its edges, toward the tip or base, or in patches.
+      const mask = where === 'edges' ? Math.min(1, Math.max(0, (Math.abs(x) - 0.45) / 0.4))
+        : where === 'tip' ? s : where === 'base' ? 1 - Math.min(1, s)
+          : where === 'patches' ? Math.min(1, Math.max(0, noise3(px / ps, py / ps, pz / ps, seed + 5) * 2.5 + 0.2)) : 1;
+      if (!mask) continue;
       let h = 0;
       for (const [cx, cy, o, g] of folds) h += g * Math.max(0, s * cx + x * cy * 0.5 - o);
-      const up = (k * h * 0.5 + curl * x * x * (0.3 + 0.7 * s) * 0.3) * L * s + softNoise(V[v * 3], V[v * 3 + 1], V[v * 3 + 2], ws, seed + 1) * wr * 2 * s;
+      let up = (k * h * 0.5 + curl * x * x * (0.3 + 0.7 * s) * 0.3) * L * s + softNoise(px, py, pz, ws, seed + 1) * wr * 2 * s;
+      if (corner) for (const [sg, g] of corners) up += g * corner * k * Math.max(0, (sg * x + s) / 2 - (1 - reach)) * L * 1.5;
+      // Small folds: sharp creases where the noise crosses zero, deeper with Amount.
+      if (fs > 0) up += k * fs * 0.8 * (0.35 - Math.abs(noise3(px / fs, py / fs, pz / fs, seed + 3))) * Math.min(1, s * 4);
       // A curled edge rolls in a little rather than stretching.
       const inward = -Math.abs(curl) * 0.15 * x * x * s * x * H;
-      for (let q = 0; q < 3; q++) out[v * 3 + q] = n[q] * up + side[q] * inward;
+      for (let q = 0; q < 3; q++) out[v * 3 + q] = (n[q] * up + side[q] * inward) * mask;
     }
   });
   for (let i = 0; i < V.length; i++) V[i] += out[i];

@@ -47,12 +47,29 @@ function stopBridge() {
 ipcMain.on('canopy:ai-bridge', (e, on) => { if (on) startBridge(); else stopBridge(); });
 ipcMain.on('canopy:ai-reply', (e, msg) => { const done = waiting.get(msg?.id); if (done) { waiting.delete(msg.id); done(msg); } });
 
-// The Canopy project folder in Documents: backups and temporary files live here, and saving starts here.
-const projectDir = () => path.join(app.getPath('documents'), 'Canopy');
+// The Canopy project folder, Documents/Canopy unless Settings picked another: backups and temporary files live here,
+// and saving starts here.
+const docsDir = () => path.join(app.getPath('documents'), 'Canopy');
+let customDir = null;
+const projectDir = () => customDir || docsDir();
 async function ensureProject() {
-  for (const sub of ['', 'Backups', 'Temp']) await fs.mkdir(path.join(projectDir(), sub), { recursive: true });
+  try {
+    for (const sub of ['', 'Backups', 'Temp']) await fs.mkdir(path.join(projectDir(), sub), { recursive: true });
+  } catch (err) {
+    // A picked folder that can't be made (a drive gone, no rights) falls back to Documents/Canopy.
+    if (!customDir) throw err;
+    customDir = null;
+    return ensureProject();
+  }
   return projectDir();
 }
+ipcMain.on('canopy:set-project-dir', (e, p) => { customDir = typeof p === 'string' && path.isAbsolute(p) ? path.normalize(p) : null; });
+// A folder picked in Windows' own dialog, or null.
+ipcMain.handle('canopy:pick-folder', async (e, start) => {
+  const res = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { defaultPath: typeof start === 'string' && path.isAbsolute(start) ? start : projectDir(), properties: ['openDirectory', 'createDirectory'] });
+  return res.canceled || !res.filePaths?.[0] ? null : res.filePaths[0];
+});
+ipcMain.handle('canopy:docs-dir', () => docsDir());
 const plain = (s, d) => String(s || '').replace(/[^\w\- ]+/g, '').trim() || d;
 
 // Save writes over the open file; Save As (or a plant never saved) asks where, starting in the project folder.
@@ -157,6 +174,20 @@ ipcMain.handle('canopy:save-package', async (e, name, text, files, as) => {
   return path.basename(p);
 });
 
+// Export textures: pictures written into a folder (an absolute path); returns the folder, or false.
+ipcMain.handle('canopy:write-textures', async (e, dir, files) => {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return false;
+  await fs.mkdir(dir, { recursive: true });
+  let n = 0;
+  for (const f of files || []) {
+    // Names come from the page: only a plain picture name lands, inside that folder.
+    if (!/^[\w ().-]+\.(png|jpe?g|webp)$/i.test(String(f?.name))) continue;
+    await fs.writeFile(path.join(dir, f.name), Buffer.from(f.data));
+    n++;
+  }
+  return n ? dir : false;
+});
+
 // A picture a file points at, as a data URL: an absolute path, or one relative to the file's folder.
 const PICTURE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' };
 ipcMain.handle('canopy:read-image', async (e, file, dir) => {
@@ -166,6 +197,12 @@ ipcMain.handle('canopy:read-image', async (e, file, dir) => {
   const st = await fs.stat(p).catch(() => null);
   if (!st?.isFile() || st.size > 200 * 1024 * 1024) return null;
   return `data:${type};base64,${(await fs.readFile(p)).toString('base64')}`;
+});
+
+// The pictures beside a picked one, so the material editor can fill its other slots by their names.
+ipcMain.handle('canopy:list-pictures', async (e, dir) => {
+  const names = await fs.readdir(String(dir || '')).catch(() => []);
+  return names.filter((n) => PICTURE[path.extname(n).toLowerCase()]).slice(0, 500);
 });
 
 // .canopy files open in Canopy and show its icon in Explorer (registered for this user only, no admin needed).
@@ -214,7 +251,12 @@ app.whenReady().then(() => {
   // Email and web links open outside the app (the Library's Request an asset, GitHub pages).
   const outside = (url) => /^(mailto:|https:)/i.test(url);
   win.webContents.on('will-navigate', (e, url) => { if (outside(url)) { e.preventDefault(); require('electron').shell.openExternal(url); } });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (outside(url)) { require('electron').shell.openExternal(url); return { action: 'deny' }; } return { action: 'allow' }; });
+  // Links out go to the browser; a tool window popped out of the app (about:blank) opens as a plain Canopy window.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (outside(url)) { require('electron').shell.openExternal(url); return { action: 'deny' }; }
+    if (url === 'about:blank' || url === '') return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, backgroundColor: '#11160f', icon: path.join(__dirname, '..', 'dist', 'favicon.ico') } };
+    return { action: 'allow' };
+  });
   win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 });
 app.on('window-all-closed', () => { stopBridge(); app.quit(); });

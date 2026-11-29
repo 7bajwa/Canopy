@@ -85,8 +85,9 @@ export const modDefs = [
     { retired: true, desc: 'Makes a line follow the shape of its parent, like a vine.' }),
   modifier('Dir_AlignChildren', 'Align children', [num('amount', 'Amount %', 100, { min: 0, max: 100, n: 1 })],
     { retired: true, desc: 'Keeps child lines straight on a strongly curved parent. Place it before modifiers that curve the line.' }),
-  modifier('Dir_Radial', 'Radial', [
-    num('smoothing', 'Bend length', 100, { unit: 'cm', min: 0.1, n: 1, hint: 'It bends by Angle over every this much of the line, all the way to the tip.' }),
+  modifier('Dir_Radial', 'Bend', [
+    en('lengthBy', 'Bend over', 'line', ['line', 'length'], { hint: 'Line: the whole line turns by Angle from base to tip, however long it is. Length: by Angle over every Bend length of the line.' }),
+    num('smoothing', 'Bend length', 100, { unit: 'cm', min: 0.1, n: 1, when: { lengthBy: 'length' }, hint: 'It bends by Angle over every this much of the line, all the way to the tip.' }),
     num('angle', 'Angle bend', 45, { unit: '°', n: 1, c: 1 }),
     num('orient', 'Orientation', 0, { unit: '°', n: 1 }),
   ], { after: true, desc: 'Rolls each line in a set direction along its whole length.' }),
@@ -114,7 +115,7 @@ export const modDefs = [
     bool('reflect', 'Reflection', true), num('reflectDist', 'Reflection distance', 30, { unit: 'cm', n: 1 }),
     bool('magnet', 'Magnetic', false), num('magnetDist', 'Magnetic distance', 60, { unit: 'cm' }),
     num('magnetStr', 'Max strength %', 40, { min: 0, max: 100 }),
-  ], { retired: 'Avoid intersections', after: true, desc: 'Lines of this path push apart or pull together, which stops them crossing.' }),
+  ], { retired: 'Avoid', after: true, desc: 'Lines of this path push apart or pull together, which stops them crossing.' }),
   modifier('Dir_ObjSlice', 'Object slice', [
     num('distance', 'Distance', 0, { unit: 'cm', n: 1 }),
     en('capEnd', 'Cap end override', 'none', caps),
@@ -158,6 +159,9 @@ export const modDefs = [
     num('atChaos', 'Variation %', 20, { min: 0, max: 100, hint: 'Moves each cut a random amount up or down the line.' }),
     num('rate', 'Lines cut %', 100, { min: 0, max: 100, n: 1, c: 1, along: 'pos', hint: 'How many of the lines break; the others stay whole.' }),
   ], { desc: 'Breaks lines off at random places, like snapped branches. The cut keeps its thickness, and what grew beyond it goes.' }),
+  modifier('Dir_Remove', 'Remove', [
+    num('amount', 'Remove %', 50, { min: 0, max: 100, n: 1, c: 1, along: 'pos', hint: 'How many of the lines go, picked at random. Its curve runs from the first line placed (left) to the last (right): at 0 none go there, at 100 all of them.' }),
+  ], { desc: 'Removes a share of the lines, with everything that grows on them.' }),
   modifier('Dir_OptimizeSteps', 'Optimize steps', [num('tolerance', 'Angle tolerance', 4, { unit: '°', min: 0, n: 1 })],
     { retired: true, desc: 'Removes points on nearly straight stretches, saving triangles without changing the shape.' }),
   modifier('Dir_Eraser', 'Eraser', [data('lines', [])],

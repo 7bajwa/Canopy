@@ -1,5 +1,5 @@
 // Builds the Mesh node's shape as a plain triangle list, with its modifiers and transform applied.
-import { DEG, noise1, applyXf, bakeCurve, sampleCurve } from './math.js';
+import { DEG, noise3, applyXf, bakeCurve, sampleCurve } from './math.js';
 
 function sphere(R, seg) {
   const v = []; const idx = [];
@@ -113,7 +113,11 @@ export function computeNormals(v, idx) {
 }
 
 // Soft value noise in 3D from three 1D runs: cheap, and smooth enough for bumps.
-export const softNoise = (x, y, z, scale, seed = 1) => (noise1(x / scale, seed) + noise1(y / scale, seed + 17) + noise1(z / scale, seed + 31)) / 3;
+// Soft 3D noise: lumps of about Scale with finer ones on top. (Three 1D noises added up once made it look like bands.)
+export const softNoise = (x, y, z, scale, seed = 1) => {
+  const a = x / scale; const b = y / scale; const c = z / scale;
+  return (noise3(a, b, c, seed) + 0.5 * noise3(a * 2.03 + 5.2, b * 2.03 + 1.3, c * 2.03 + 7.7, seed + 17)) / 1.5;
+};
 
 export function applyMods(v, idx, mods, height) {
   for (const m of mods || []) {

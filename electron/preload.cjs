@@ -16,10 +16,16 @@ contextBridge.exposeInMainWorld('canopyApp', {
   save: (name, text, as) => ipcRenderer.invoke('canopy:save', name, text, !!as),
   setCurrent: (p) => ipcRenderer.send('canopy:set-current', p || null),
   projectDir: () => ipcRenderer.invoke('canopy:project-dir'),
+  // The project folder set in Settings ('' for Documents/Canopy), the default one, and a folder picked in a dialog.
+  setProjectDir: (p) => ipcRenderer.send('canopy:set-project-dir', p || null),
+  docsDir: () => ipcRenderer.invoke('canopy:docs-dir'),
+  pickFolder: (start) => ipcRenderer.invoke('canopy:pick-folder', start || null),
+  writeTextures: (dir, files) => ipcRenderer.invoke('canopy:write-textures', dir, files),
   backup: (when, text, name) => ipcRenderer.invoke('canopy:backup', when, text, name),
   // Saving with the pictures in a textures folder beside the file; pictures a file points at, read back.
   savePackage: (name, text, files, as) => ipcRenderer.invoke('canopy:save-package', name, text, files, !!as),
   readImage: (file, dir) => ipcRenderer.invoke('canopy:read-image', file, dir),
+  listPictures: (dir) => ipcRenderer.invoke('canopy:list-pictures', dir),
   pathOf: (file) => webUtils.getPathForFile(file),
   // A .canopy file double-clicked in Explorer (or dropped on the app icon).
   onOpenFile: (fn) => { ipcRenderer.removeAllListeners('canopy:open-file'); ipcRenderer.on('canopy:open-file', (e, f) => fn(f)); ipcRenderer.send('canopy:ready'); },

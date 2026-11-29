@@ -1,5 +1,6 @@
 // Built-in bark and leaf atlas images are painted on the fly, so the app ships no image files.
 import * as THREE from 'three';
+import { adjustPixels, isPlain } from '../leaf/mapadjust.js';
 
 const BARK = {
   'bark:brown': { label: 'Bark: brown', a: [58, 41, 28], b: [128, 98, 70] },
@@ -163,6 +164,39 @@ export async function atlasPixels(name, assets) {
   return ctx.getImageData(0, 0, w, h);
 }
 
+// Pixels drawn at another size.
+function resized(img, w, h) {
+  if (img.width === w && img.height === h) return img;
+  const a = document.createElement('canvas'); a.width = img.width; a.height = img.height;
+  a.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+  const b = document.createElement('canvas'); b.width = w; b.height = h;
+  const g = b.getContext('2d', { willReadFrequently: true }); g.drawImage(a, 0, 0, w, h);
+  return g.getImageData(0, 0, w, h);
+}
+
+// A slot's map with its settings worked in (see leaf/mapadjust.js); `color` names the material's color picture,
+// which normals read for detail, and `mask` (read in `maskCh`) its opacity map, for edges and puffiness (the color's
+// alpha when there is none). Kept for the last few settings asked for.
+const adjusted = new Map();
+export function slotPixels(name, adj, assets) {
+  if (!adj || isPlain(adj.kind, adj.a)) return atlasPixels(name, assets);
+  const key = `${name}|${adj.kind}|${adj.color || ''}|${adj.mask || ''}${adj.maskCh || ''}|${JSON.stringify(adj.a)}`;
+  if (!adjusted.has(key)) {
+    adjusted.set(key, (async () => {
+      const img = await atlasPixels(name, assets);
+      if (!img) return null;
+      const shapes = adj.a.edge || adj.a.round;
+      const needColor = adj.kind === 'normal' && adj.color && (adj.a.fromColor || adj.a.large || adj.a.medium || adj.a.small || shapes);
+      const color = needColor ? await atlasPixels(adj.color, assets) : null;
+      // shortcut: the opacity map's own Map settings are not worked into the mask; add them if edges look off.
+      const mask = adj.kind === 'normal' && adj.mask && shapes ? await atlasPixels(adj.mask, assets) : null;
+      return adjustPixels(img, adj.kind, adj.a, { color: color && resized(color, img.width, img.height), mask: mask && resized(mask, img.width, img.height), maskCh: adj.maskCh });
+    })());
+    if (adjusted.size > 12) adjusted.delete(adjusted.keys().next().value);
+  }
+  return adjusted.get(key).then((img) => img && new ImageData(new Uint8ClampedArray(img.data), img.width, img.height));
+}
+
 export async function hasAlpha(name, assets) {
   const img = await atlasPixels(name, assets);
   if (!img) return false;
@@ -204,8 +238,8 @@ export function solidMap(hex) {
 }
 
 // Data maps (normal, roughness, opacity and so on) aren't colors, and can read one channel of their image.
-export function threeMap(name, channel, assets, onLoad, maxAniso = 4) {
-  const key = `${name}|${channel}`;
+export function threeMap(name, channel, assets, onLoad, maxAniso = 4, adj = null) {
+  const key = `${name}|${channel}|${adj ? JSON.stringify(adj) : ''}`;
   if (maps.has(key)) return maps.get(key);
   if (!textureSource(name, assets)) return null;
   const tex = new THREE.Texture();
@@ -213,7 +247,7 @@ export function threeMap(name, channel, assets, onLoad, maxAniso = 4) {
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = maxAniso;
   tex.flipY = true;
-  atlasPixels(name, assets).then((img) => {
+  slotPixels(name, adj, assets).then((img) => {
     if (channel) {
       const off = 'RGBA'.indexOf(channel);
       for (let i = 0; i < img.data.length; i += 4) {
@@ -235,8 +269,9 @@ export function threeMap(name, channel, assets, onLoad, maxAniso = 4) {
 const textures = new Map();
 
 // Premultiplied so transparent atlas pixels don't bleed a dark fringe into mipmapped leaf edges.
-export function threeTexture(name, assets, onLoad, maxAniso = 4) {
-  if (textures.has(name)) return textures.get(name);
+export function threeTexture(name, assets, onLoad, maxAniso = 4, adj = null) {
+  const key = adj && !isPlain(adj.kind, adj.a) ? `${name}|${JSON.stringify(adj)}` : name;
+  if (textures.has(key)) return textures.get(key);
   const src = textureSource(name, assets);
   if (!src) return null;
   const tex = new THREE.Texture();
@@ -246,8 +281,10 @@ export function threeTexture(name, assets, onLoad, maxAniso = 4) {
   tex.premultiplyAlpha = !name.startsWith('bark:');
   tex.flipY = true;
   const apply = (image) => { tex.image = image; tex.needsUpdate = true; onLoad?.(); };
-  if (src instanceof Promise) src.then(apply).catch((e) => console.error(e));
+  if (key !== name) {
+    slotPixels(name, adj, assets).then((img) => { const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').putImageData(img, 0, 0); apply(c); }).catch((e) => console.error(e));
+  } else if (src instanceof Promise) src.then(apply).catch((e) => console.error(e));
   else apply(src);
-  textures.set(name, tex);
+  textures.set(key, tex);
   return tex;
 }

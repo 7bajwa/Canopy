@@ -1,8 +1,17 @@
 // Files: documents, node sets, exports, and the automatic save in the browser.
 import { Vector3 } from 'three';
-import { doc } from './doc.js';
+import { doc, usedAssets } from './doc.js';
 import { parseObj } from '../engine/shapes.js';
 import { zipStore, unzip } from './zip.js';
+import { VERSION } from './updater.js';
+
+// Which Canopy saved a file (its `canopy` field). Canopy is still growing: a newer version can change how an older
+// file looks or opens, so opening a file from another version says so once.
+export function versionNote(d) {
+  const minor = (v) => String(v || '').split('.').slice(0, 2).join('.');
+  if (minor(d?.canopy) === minor(VERSION)) return null;
+  return d?.canopy ? `Made with Canopy ${d.canopy}; this is ${VERSION}. Newer versions can change how older plants look, so check it before you save over it.` : `Made with an older Canopy (before 0.50); this is ${VERSION}. It may look different, so check it before you save over it.`;
+}
 
 export function download(name, blob) {
   const a = document.createElement('a');
@@ -16,7 +25,7 @@ export const downloadText = (name, text) => download(name, new Blob([text], { ty
 
 export const safeName = (s) => (s || 'plant').replace(/[^\w\- ]+/g, '').trim() || 'plant';
 
-export const documentText = () => JSON.stringify({ app: 'canopy', version: 1, name: doc.name, graph: doc.graph, assets: doc.assets });
+export const documentText = () => JSON.stringify({ app: 'canopy', version: 1, canopy: VERSION, name: doc.name, graph: doc.graph, assets: usedAssets() });
 
 // Saving, with the pictures in one of three places (Settings → System → Saving):
 //   embed: packed inside the .canopy file (the default).
@@ -29,8 +38,25 @@ let handle = null;
 export const forgetFile = () => { handle = null; window.canopyApp?.setCurrent?.(null); };
 export const fileIsOpen = () => !!handle;
 const fsPlugin = () => window.Capacitor?.isNativePlatform?.() && window.Capacitor.Plugins?.Filesystem;
-// A file on the tablet, under Documents/Canopy.
-export async function writeTablet(path, text) {
+// The folder Save As picked on the tablet (Android keeps the permission), or none: then Documents/Canopy.
+let folderPlugin = null;
+const folderOf = () => (window.Capacitor?.isNativePlatform?.() ? (folderPlugin ||= window.Capacitor.registerPlugin?.('CanopyFolder') || window.Capacitor.Plugins?.CanopyFolder || null) : null);
+const FOLDER_KEY = 'canopy-tablet-folder';
+export const tabletFolder = () => { try { return JSON.parse(localStorage.getItem(FOLDER_KEY)); } catch { return null; } };
+// A file on the tablet: in the picked folder, else under Documents/Canopy. pick: ask for the folder first (Save As).
+// Returns true when written, false when it could not be, 'cancel' when the picker was closed.
+export async function writeTablet(path, text, pick = false) {
+  const P = folderOf();
+  if (P) {
+    try {
+      let f = tabletFolder();
+      if (pick) { f = await P.pick({ start: f?.tree }); localStorage.setItem(FOLDER_KEY, JSON.stringify(f)); }
+      if (f?.tree) { await P.write({ tree: f.tree, path, data: text }); return true; }
+    } catch (e) {
+      if (e?.code === 'CANCELLED') return 'cancel';
+      console.warn('The picked folder is not writable', e);
+    }
+  }
   const F = fsPlugin();
   if (!F) return false;
   // A tablet that refuses (no permission) falls back to the browser's way of saving.
@@ -40,7 +66,7 @@ async function writeText(name, text, as) {
   const app = window.canopyApp;
   if (app?.save) return app.save(name, text, as);
   if (app?.saveAs) return app.saveAs(name, text);
-  if (fsPlugin() && await writeTablet(name, text)) return name;
+  if (fsPlugin() || folderOf()) { const r = await writeTablet(name, text, as); if (r === 'cancel') return false; if (r) return name; }
   if (window.showSaveFilePicker) {
     try {
       if (as || !handle) handle = await window.showSaveFilePicker({ suggestedName: name, startIn: 'documents', types: [{ description: 'Canopy plant', accept: { 'application/json': ['.canopy'] } }] });
@@ -55,7 +81,7 @@ async function writeText(name, text, as) {
 export async function saveDocument(textures = 'embed', thumb = null, as = false) {
   const name = safeName(doc.name);
   const app = window.canopyApp;
-  const head = { app: 'canopy', version: 1, name: doc.name, ...(thumb ? { thumb } : {}) };
+  const head = { app: 'canopy', version: 1, canopy: VERSION, name: doc.name, ...(thumb ? { thumb } : {}) };
   if (textures === 'folder') {
     const { assets, files } = documentPackage();
     const text = JSON.stringify({ ...head, graph: doc.graph, assets });
@@ -64,7 +90,7 @@ export async function saveDocument(textures = 'embed', thumb = null, as = false)
     return true;
   }
   const linked = textures === 'linked' && app;
-  const assets = linked ? Object.fromEntries(Object.entries(doc.assets || {}).map(([id, a]) => [id, a.path ? { name: a.name, path: a.path } : a])) : doc.assets;
+  const assets = linked ? Object.fromEntries(Object.entries(usedAssets()).map(([id, a]) => [id, a.path ? { name: a.name, path: a.path } : a])) : usedAssets();
   const text = JSON.stringify({ ...head, graph: doc.graph, assets });
   return writeText(`${name}.canopy`, text, as);
 }
@@ -76,7 +102,7 @@ export const pathOf = (file) => { try { return window.canopyApp?.pathOf?.(file) 
 export function documentPackage() {
   const files = []; const assets = {};
   const used = new Set();
-  for (const [id, a] of Object.entries(doc.assets || {})) {
+  for (const [id, a] of Object.entries(usedAssets())) {
     const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(a?.url || '');
     if (!m) { assets[id] = a; continue; }
     const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[m[1]] || 'bin';
@@ -86,7 +112,7 @@ export function documentPackage() {
     files.push({ name: file, data: m[2] ? Uint8Array.from(atob(m[3]), (c) => c.charCodeAt(0)) : new TextEncoder().encode(decodeURIComponent(m[3])) });
     assets[id] = { name: a.name, file, type: m[1] };
   }
-  return { text: JSON.stringify({ app: 'canopy', version: 1, name: doc.name, graph: doc.graph, assets }), assets, files };
+  return { text: JSON.stringify({ app: 'canopy', version: 1, canopy: VERSION, name: doc.name, graph: doc.graph, assets }), assets, files };
 }
 
 // A picked file as a document: a .canopy, or a .zip made by Save with textures beside it (pictures packed back in).
@@ -127,7 +153,7 @@ async function linkPictures(d) {
 
 export function saveNodes(nodes, links) {
   const ids = new Set(nodes.map((n) => n.id));
-  const data = { app: 'canopy', version: 1, name: doc.name, nodes, links: links.filter((l) => ids.has(l.from) && ids.has(l.to)), assets: doc.assets };
+  const data = { app: 'canopy', version: 1, canopy: VERSION, name: doc.name, nodes, links: links.filter((l) => ids.has(l.from) && ids.has(l.to)), assets: usedAssets(doc.assets, { nodes, materials: doc.graph.materials }) };
   download(`${safeName(doc.name)}-nodes.canopy`, new Blob([JSON.stringify(data)], { type: 'application/json' }));
 }
 
@@ -158,6 +184,14 @@ export const pickFile = (accept) => new Promise((resolve) => {
   i.type = 'file';
   i.accept = accept;
   i.addEventListener('change', () => resolve(i.files[0] || null));
+  i.click();
+});
+
+// Several files at once (empty when the picker was closed).
+export const pickFiles = (accept) => new Promise((resolve) => {
+  const i = document.createElement('input');
+  i.type = 'file'; i.accept = accept; i.multiple = true;
+  i.addEventListener('change', () => resolve([...i.files]));
   i.click();
 });
 

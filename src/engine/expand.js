@@ -1,5 +1,6 @@
 // Turns the all-in-one Spline and Mesh nodes into the engine's smaller building blocks. Hidden parts
 // are named owner#part, so results can be traced back to the node a person actually sees.
+import { trimBox } from '../leaf/cutout.js';
 import { NODE_TYPES, defaultParams, hasTabs } from '../graph/schema.js';
 import { bakeShape } from './primitive.js';
 import { DEG, shapeXf } from './math.js';
@@ -34,6 +35,13 @@ function placeMode(stored, parentKind) {
   if (parentKind === 'spline') return stored === 'mesh' ? 'spline' : stored;
   return stored === 'spline' || stored === 'mesh' || stored === 'sprouts' ? 'point' : stored;
 }
+
+// A parent with iterations can keep its children to the lines of its last iteration.
+const lastOnly = (graph, n) => graph.links.some((l) => {
+  if (l.to !== n.id || l.toSock !== 'parent') return false;
+  const p = graph.nodes.find((x) => x.id === l.from);
+  return !!p?.params?.childLast && Math.round(+p.params.levels || 1) > 1;
+});
 
 function placementNode(n, parts, parentKind, extra = {}) {
   const mode = placeMode(n.params.place, parentKind);
@@ -88,9 +96,12 @@ function surfaceOf(graph, n, parts, kind) {
   // Bark on a leaf makes no sense, and a leaf's texture is its cutout atlas.
   if (kind !== 'tube' && String(m.texture).startsWith('bark:')) m.texture = null;
   if (kind === 'cutout') m.texture = null;
-  // While a texture is in a slot, its color box is ignored.
-  if (m.texture || kind === 'cutout') m.color = '#ffffff';
+  // While a texture is in a slot, its color box (and its gradient) is ignored. A gradient takes the box's place:
+  // it is drawn as vertex colors on a white base (engine/builtins.js).
+  if (m.texture || kind === 'cutout') { m.color = '#ffffff'; m.colorGrad = null; } else if (m.colorGrad?.length) m.color = '#ffffff';
   m.roughness = look.roughness ?? gray(look.roughColor);
+  // A tube can map into the material's trims (its UV tab, Trims): their boxes on the picture, biggest band first.
+  if (kind === 'tube') m.trims = (look.cutouts || []).filter((c) => c.trim && c.enabled !== false).map(trimBox).filter(Boolean);
   const amount = +(P.tintAmount ?? look.tintAmount ?? 0);
   m.tintOn = amount > 0;
   m.tintAmount = amount;
@@ -121,7 +132,8 @@ function meshBuilder(graph, n, parts, nodes, links, pathId) {
       if (kind === 'cutout') {
         const cutId = `${n.id}#cut`;
         // The material carries the cutouts; the node can use some of them.
-        const all = look.cutouts?.length ? look.cutouts : n.params.cutouts || [];
+        // Trims are for tubes, not leaves.
+        const all = (look.cutouts?.length ? look.cutouts : n.params.cutouts || []).filter((c) => !c.trim);
         const pick = n.params.cutoutPick;
         const picked = Array.isArray(pick) ? all.filter((c, i) => pick.includes(c.id ?? i)) : all;
         // The node's own order (Use cutouts); cutouts it does not list keep the material's order after them.
@@ -150,7 +162,7 @@ function expandSpline(graph, n, parentKind, nodes, links) {
     // Lines drawn by hand in the 3D view (the Draw tool): they stand where they were drawn, on their parent's lines.
     nodes.push(makeNode(pathId, 'DrawPath', n.on, { strokes: n.params.strokes, length: 1e6, capToDrawing: true, wire: n.params.wire }));
   } else {
-    nodes.push(placementNode(n, parts, parentKind));
+    nodes.push(placementNode(n, parts, parentKind, { lastLevel: lastOnly(graph, n) }));
     // Growth: the line grows itself into a whole branching tree from each start point (engine/growth.js).
     nodes.push(makeNode(pathId, n.type === 'Growth' || n.params.growOn ? 'GrowthPath' : 'Path', n.on, { ...parts.path, visible: true, lodMod: lodModOf(n.params.meshMods) }));
     links.push({ id: `${pathId}:in`, from: placeId, fromSock: 'out', to: pathId, toSock: 'in' });
@@ -163,7 +175,7 @@ function expandSpline(graph, n, parentKind, nodes, links) {
 function expandMesh(graph, n, parentKind, nodes, links, opts = {}) {
   const parts = split(n);
   const placeId = `${n.id}#place`; const pathId = `${n.id}#path`; const buildId = `${n.id}#mesh`; const elId = `${n.id}#el`;
-  nodes.push(placementNode(n, parts, parentKind, { identity: true }));
+  nodes.push(placementNode(n, parts, parentKind, { identity: true, lastLevel: lastOnly(graph, n) }));
   nodes.push(makeNode(pathId, 'Path', n.on, { ...parts.path, length: 1, steps: 1, wire: n.params.wire, windRigid: true }));
   links.push({ id: `${pathId}:in`, from: placeId, fromSock: 'out', to: pathId, toSock: 'in' });
   const P0 = n.params;

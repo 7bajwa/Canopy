@@ -39,10 +39,12 @@ function fullOf(c) {
 function pickCutout(ev, job, list, line) {
   const P = job.node.params;
   let i;
-  if (P.cutDist === 'by curve' && list.length > 1) {
-    // Along the parent (0 base, 1 tip) the curve picks a place in the list (0 first, 1 last); Variation shifts it.
-    job.cutTable ||= bakeCurve(P.cutCurve || { pts: [[0, 0, 's'], [1, 1, 's']] });
-    const f = sampleCurve(job.cutTable, clamp(line.pos ?? 0, 0, 1)) + ((+P.cutVary || 0) / 100) * (hash(ev.h(job.node), line.id, 10) * 2 - 1);
+  // Spread: along the parent (0 base, 1 tip) a rising curve picks a place in the list (0 first, 1 last); a flat
+  // curve picks any cutout at random.
+  job.cutTable ||= bakeCurve(P.cutCurve || { pts: [[0, 0, 's'], [1, 1, 's']] });
+  if (job.cutFlat === undefined) job.cutFlat = Math.max(...job.cutTable) - Math.min(...job.cutTable) < 0.01;
+  if (!job.cutFlat && list.length > 1) {
+    const f = sampleCurve(job.cutTable, clamp(line.pos ?? 0, 0, 1));
     i = clamp(Math.round(f * (list.length - 1)), 0, list.length - 1);
   } else i = Math.floor(hash(ev.h(job.node), line.id, 9) * list.length) % list.length;
   const c = fullOf(list[i]);
@@ -50,6 +52,52 @@ function pickCutout(ev, job, list, line) {
   if (!own?.mesh) return c;
   if (!lodCuts.has(own)) lodCuts.set(own, { ...c, ...own, lodOwn: true });
   return lodCuts.get(own);
+}
+
+// Actual Scale: each cutout keeps the size it has in the picture next to the largest one (by area), so a small
+// leaf in the atlas stays small on the plant. Lengths are measured along each cutout's own base-to-tip axis, so
+// tilted cutouts compare right.
+const cutMeasure = new WeakMap();
+export function measureCutout(c) {
+  let m = cutMeasure.get(c);
+  if (m) return m;
+  const o = c.outlinePx || []; const [bx, by] = c.basePx || [0, 0]; const [tx, ty] = c.tipPx || [0, 1];
+  const L = Math.hypot(tx - bx, ty - by) || 1; const dx = (tx - bx) / L; const dy = (ty - by) / L;
+  let area = 0; let lo = Infinity; let hi = -Infinity;
+  for (let i = 0; i < o.length; i++) {
+    const [x, y] = o[i]; const [x2, y2] = o[(i + 1) % o.length];
+    area += x * y2 - x2 * y;
+    const a = (x - bx) * dx + (y - by) * dy; lo = Math.min(lo, a); hi = Math.max(hi, a);
+  }
+  // tip: the base-to-tip length.
+  m = { area: Math.abs(area) / 2, span: Math.max(hi - lo, 1), tip: L };
+  cutMeasure.set(c, m);
+  return m;
+}
+function actualScale(ev, job, list, cut) {
+  if (job.node.params.actualScale === false || !list || list.length < 2 || !cut.outlinePx) return 1;
+  if (job.cutRef === undefined) {
+    job.cutRef = null;
+    for (const c of list) if (c.outlinePx) { const m = measureCutout(c); if (!job.cutRef || m.area > job.cutRef.area) job.cutRef = m; }
+  }
+  // Compared by the length that is fitted to the line, so every cutout keeps the picture's scale.
+  const k = ev.cutTip ? 'tip' : 'span';
+  return job.cutRef ? clamp(measureCutout(cut)[k] / job.cutRef[k], 0.05, 1) : 1;
+}
+
+// Newer files fit a cutout's base (its pivot) to the line's start and its tip to the line's end, along the line
+// from base to tip; what lies before the base or past the tip carries on beyond the ends. Its points are measured
+// over the outline's full length, so they stretch by that length over the base-to-tip one.
+function tipFit(ev, cut) {
+  if (!ev.cutTip || !cut.basePx || !cut.tipPx || !cut.outlinePx) return 1;
+  const m = measureCutout(cut);
+  return m.tip > 1e-6 ? m.span / m.tip : 1;
+}
+// leafShaper for one cutout, in that cutout's own fit.
+function cutShaper(ev, job, line, ct, cut, shape) {
+  const at = leafShaper(ev, job, line, ct, { ...shape, size: actualScale(ev, job, shapesFor(ev, job), cut) });
+  const r = tipFit(ev, cut);
+  return r === 1 ? at : (t, x, dz = 0) => at(t * r, x * r, dz * r);
 }
 
 // How far along and up a path gets after walking d, starting at angle a0 and turning by kappa per unit: an exact arc,
@@ -80,13 +128,13 @@ const across = (f, sign, fold, curlK, d) => {
 
 // Where a point of a cutout leaf ends up: at its place along the line, lifted by Angle, bent along, twisted,
 // then folded and curled out from the midrib. The leaf mesh and its sprout points both use this, so children start on its surface.
-function leafShaper(ev, job, line, ct, { spin = 0, a = 0, b = 1 } = {}) {
+function leafShaper(ev, job, line, ct, { spin = 0, a = 0, b = 1, size = 1 } = {}) {
   const P = job.node.params;
   const q = ev.q(job.node);
   const S = newSample();
   const L = line.length;
   // Start and Finish shorten the leaf along its line; it keeps its proportions, so it narrows too.
-  const len = L * Math.max(b - a, 0.01);
+  const len = L * Math.max(b - a, 0.01) * size;
   const kLen = len * (P.proportional ? L / ev.unit : 1);
   const k = kLen * q.shapeScale(ct);
   // Width read again at each point along the leaf, so its own curve tapers the cutout from base (0) to tip (1).
@@ -119,9 +167,10 @@ export function sproutFrames(ev, line) {
   if (!job) return [];
   const list = shapesFor(ev, job);
   if (!list?.length) return [];
-  const sprouts = pickCutout(ev, job, list, line).sprouts || [];
+  const cut = pickCutout(ev, job, list, line);
+  const sprouts = cut.sprouts || [];
   if (!sprouts.length) return [];
-  const at = leafShaper(ev, job, line, ev.setCtx(line, 0));
+  const at = cutShaper(ev, job, line, ev.setCtx(line, 0), cut, {});
   const e = 0.02;
   return sprouts.map((sp) => {
     const here = at(sp.t, sp.s);
@@ -193,7 +242,7 @@ function cutoutLeaf(ev, buf, job, line, cut, steps, ct, flip, shape) {
   // A LOD's own cutout is drawn as made, not swapped for the far card.
   const far = !cut.lodOwn && ev.lodCards(line.node);
   const { pts, tris } = far ? cutoutCard(cut.mesh) : cut.mesh;
-  const at = leafShaper(ev, job, line, ct, shape);
+  const at = cutShaper(ev, job, line, ct, cut, shape);
   const count = pts.length;
   const sides = P.twoSided ? 2 : 1;
   const base = buf.reserve(count * sides, tris.length * sides);

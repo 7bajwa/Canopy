@@ -29,6 +29,7 @@ function emitter(ev, dn, q, out) {
   return function emit({ p, axis, radial, t, rel = null, key, line = null, s = 0, tilt = null, sizeK = 1, mirror = false, spinAdd = 0, rollAdd = 0, tip = false, n = null }) {
     const at = rel ?? t;
     c.line = line; c.lineId = key; c.t = at; c.pos = at; c.level = line ? line.level + 1 : 0; c.chainPos = at;
+    if (!ev.chainV1) c.parentLine = null;
     const rnd = (salt) => hash(seed, key, salt);
     const sgn = mirror ? -1 : 1;
     const M = mirror ? (v) => { const k = 2 * dot(v, radial); return [v[0] - radial[0] * k, v[1] - radial[1] * k, v[2] - radial[2] * k]; } : (v) => v;
@@ -92,7 +93,7 @@ function rotQ(v, q) {
 
 // Where the local modes start: the origin, or the tip of each parent line.
 function framesOf(dn, parents) {
-  if (!parents) return [{ p: [0, 0, 0], T: [0, 1, 0], U: [1, 0, 0], V: [0, 0, -1], key: 1 }];
+  if (!parents) return [{ p: [0, 0, 0], T: [0, 1, 0], U: [1, 0, 0], V: [0, 0, -1], key: 1, line: null }];
   return parents.map((line) => {
     sampleLine(line, line.length, S);
     return { p: [S.px, S.py, S.pz], T: [S.tx, S.ty, S.tz], U: [S.ux, S.uy, S.uz], V: [S.vx, S.vy, S.vz], line, s: line.length, key: line.id * 4099 };
@@ -100,22 +101,26 @@ function framesOf(dn, parents) {
 }
 
 const around = (f, a) => norm(add(mul(f.U, Math.cos(a)), mul(f.V, Math.sin(a))));
-const countOf = (q, c, seed, key) => {
-  c.t = 0; c.pos = 0; c.lineId = (seed ^ key) | 0;
+// The count (and the values read before each copy) belong to the frame's parent line; a stale one made a curve along
+// the parent read the line placed before, so its 0 never reached 0. Files before 0.50 keep that.
+const countOf = (ev, q, f, seed) => {
+  const c = ev.ctx;
+  if (!ev.chainV1 && 'line' in f) { c.line = f.line || null; c.parentLine = null; c.level = f.line ? f.line.level + 1 : 0; }
+  c.t = 0; c.pos = 0; c.lineId = (seed ^ f.key) | 0;
   return Math.max(0, Math.round(q.count(c)));
 };
 const keyOf = (f, i) => (f.key + i * 31) | 0;
 const place = (f, x, y, z) => [f.p[0] + f.U[0] * x + f.T[0] * y + f.V[0] * z, f.p[1] + f.U[1] * x + f.T[1] * y + f.V[1] * z, f.p[2] + f.U[2] * x + f.T[2] * y + f.V[2] * z];
 
 function pointMode(ev, dn, q, f, emit, seed) {
-  const n = countOf(q, ev.ctx, seed, f.key);
+  const n = countOf(ev, q, f, seed);
   for (let i = 0; i < n; i++) {
     emit({ p: f.p, axis: f.T, radial: around(f, n > 1 ? (i / n) * Math.PI * 2 : 0), t: n > 1 ? i / (n - 1) : 0, key: keyOf(f, i), line: f.line, s: f.s });
   }
 }
 
 function lineMode(ev, dn, q, f, emit, seed) {
-  const n = countOf(q, ev.ctx, seed, f.key);
+  const n = countOf(ev, q, f, seed);
   const raw = dn.params.lineDir || [1, 0, 0];
   const dir = norm([+raw[0], +raw[1], +raw[2]]);
   const random = dn.params.spacing === 'random';
@@ -130,7 +135,7 @@ function lineMode(ev, dn, q, f, emit, seed) {
 }
 
 function ringMode(ev, dn, q, f, emit, seed) {
-  const n = countOf(q, ev.ctx, seed, f.key);
+  const n = countOf(ev, q, f, seed);
   const inside = dn.params.ringFill === 'inside';
   const random = dn.params.spacing === 'random';
   for (let i = 0; i < n; i++) {
@@ -156,7 +161,7 @@ function ringMode(ev, dn, q, f, emit, seed) {
 }
 
 function urchinMode(ev, dn, q, f, emit, seed) {
-  const n = countOf(q, ev.ctx, seed, f.key);
+  const n = countOf(ev, q, f, seed);
   const st = clamp(+dn.params.sproutStart / 100, 0, 1); const en = clamp(+dn.params.sproutEnd / 100, 0, 1);
   const mode = dn.params.sproutAlign;
   for (let i = 0; i < n; i++) {
@@ -208,12 +213,15 @@ function splineMode(ev, dn, q, parents, emit, seed) {
       else if (P.pattern === 'whorl') for (let w = 0; w < whorl; w++) nodes.push([s, phi0 + i * 0.6 + (w / whorl) * Math.PI * 2]);
       else nodes.push([s, phi0 + i * turn]);
     }
+    // Curves on this placement run from its first point (0) to its last (1), not over the whole parent
+    // (files before 0.50: from Start to End).
+    const kept = nodes.filter(([s]) => s <= line.length + 1e-4).map(([s]) => s);
+    const s0 = Math.min(...kept); const s1 = Math.max(...kept);
     nodes.forEach(([s, a, mirror], i) => {
       if (s > line.length + 1e-4) return;
       const t = tOf(line, s);
       const key = (key0 + i * 31) | 0;
-      // Curves on this placement run from Start (0) to End (1), not over the whole parent.
-      const rel = clamp((s - start * L) / span, 0, 1);
+      const rel = ev.chainV1 ? clamp((s - start * L) / span, 0, 1) : s1 > s0 ? clamp((s - s0) / (s1 - s0), 0, 1) : 0;
       c.line = line; c.t = rel; c.pos = rel; c.lineId = key;
       if (curved && !byCount && hash(seed, key, 5) > q.density(c) / baseDensity) return;
       sampleLine(line, s, S);
@@ -257,7 +265,7 @@ function meshMode(ev, dn, q, emit, seed, parents) {
   const from = ol && ev.nodes.get(ol.from)?.params.copyFrom;
   const copies = from && parents?.length ? parents : null;
   if (!shape) { ev.warnings.add('A Placement set to Mesh needs a Mesh node connected as its parent.'); return; }
-  const n = countOf(q, ev.ctx, seed, 7);
+  const n = countOf(ev, q, { key: 7 }, seed);
   const lo = shape.bounds[0][1]; const hi = shape.bounds[1][1];
   const h0 = lo + (hi - lo) * (+P.heightStart / 100); const h1 = lo + (hi - lo) * (+P.heightEnd / 100);
   const follow = clamp(+P.meshAlign / 100, 0, 1);
@@ -298,7 +306,7 @@ function meshMode(ev, dn, q, emit, seed, parents) {
   }
   if (mode === 'layers') {
     const layers = Math.max(1, Math.round(+P.layers || 8));
-    const per = Math.max(1, Math.round(+P.layerPer || countOf(q, ev.ctx, seed, 7) / layers));
+    const per = Math.max(1, Math.round(+P.layerPer || countOf(ev, q, { key: 7 }, seed) / layers));
     return fixedPoints(layerPoints(surf, seed, layers, per, P.layerStagger !== false, { X: 0, Y: 2, Z: 1 }[P.layerAxis] ?? 1));
   }
   const grid = new Map();

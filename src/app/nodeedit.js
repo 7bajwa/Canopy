@@ -65,6 +65,9 @@ function freshMod(set, type) {
   return newMod(id, type, params, { open: true });
 }
 
+// The level of the chain each value's curve was last opened on ("node|mod|key"), for this session.
+const lastScope = new Map();
+
 // Each level a value's curve can run along: this line, each parent up the chain, and the whole plant.
 export function curveScopes(node, owner, key) {
   const has = (id) => !!owner.curves?.[id === 'local' ? key : `${key}@${id}`];
@@ -108,7 +111,9 @@ export function makeEditors(ui) {
       const draw = () => {
         const mode = varyModeOf(owner, param);
         const abs = mode === 'abs';
-        const max = abs ? param.abs || Math.max(10, Math.abs(+owner[param.k] || 0) * 2, +param.max || 0) : 100;
+        // The bar's reach: a starting range, stretched to any larger value typed into the box below it.
+        const now = Math.abs(+owner.vary?.[param.k] || 0);
+        const max = Math.max(abs ? param.abs || Math.max(10, Math.abs(+owner[param.k] || 0) * 2, +param.max || 0) : 100, now);
         const unit = abs ? param.unit || '' : '%';
         const modes = el('div', 'seg-row');
         for (const [m, l, t] of [['pct', 'Percent', 'A share of the value: nothing happens at 0'], ['abs', 'Absolute', 'Plus and minus this amount, even at 0']]) {
@@ -120,17 +125,32 @@ export function makeEditors(ui) {
         slider.type = 'range'; slider.min = 0; slider.max = max; slider.step = max <= 2 ? 0.01 : max <= 20 ? 0.1 : 1;
         slider.value = owner.vary?.[param.k] || 0;
         slider.setAttribute('aria-label', `${param.l} variation`);
-        const text = () => `± ${slider.value}${unit ? ` ${unit}` : ''}`;
-        const label = el('output', 'slider-value', text());
-        slider.addEventListener('input', () => { label.textContent = text(); set(+slider.value, true); });
+        // The number under the bar takes any amount; past the bar's end, the bar stretches to it.
+        const label = el('label', 'slider-value'); label.append('± ');
+        const box = el('input'); box.type = 'number'; box.min = 0; box.step = 'any'; box.value = slider.value;
+        box.setAttribute('aria-label', `${param.l} variation amount`);
+        label.append(box, unit ? ` ${unit}` : '');
+        slider.addEventListener('input', () => { box.value = slider.value; set(+slider.value, true); });
         slider.addEventListener('change', () => { set(+slider.value, false); commit(); });
+        const typed = () => {
+          const v = Math.max(0, +box.value || 0);
+          set(v, false); commit();
+          if (v > +slider.max) draw(); else slider.value = v;
+        };
+        box.addEventListener('change', typed);
+        box.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') typed(); });
         open(p, `${param.l}: variation`, [modes, slider, label]);
       };
       draw();
     },
 
     // The curve graph, for this value at any level of its chain.
-    curve(p, node, owner, param, flat = true, scope = 'local') {
+    curve(p, node, owner, param, flat = true, scope) {
+      const scopes = flat && param.t === 'num' ? curveScopes(node, owner, param.k) : null;
+      // Opens on the level last edited for this value, else the first one that has a curve.
+      const memo = `${node.id}|${node.params.mods?.find((m) => m.params === owner)?.id || ''}|${param.k}`;
+      scope ??= [lastScope.get(memo), scopes?.find((s) => s.active)?.id].find((s) => s && scopes?.some((x) => x.id === s)) || 'local';
+      if (scopes) lastScope.set(memo, scope);
       const key = flat ? (scope === 'local' ? param.k : `${param.k}@${scope}`) : param.k;
       const cur = flat ? owner.curves?.[key] : owner[param.k];
       const write = (c, draft) => {
@@ -149,7 +169,7 @@ export function makeEditors(ui) {
       const body = curveEditor(cur, {
         onChange: write, onDone: commit, onReset,
         // Only single numbers are read per level of the chain; the rest run along the placement.
-        scopes: flat && param.t === 'num' ? curveScopes(node, owner, param.k) : null, scope,
+        scopes, scope,
         onScope: (s) => edit.curve(p, node, owner, param, flat, s),
       });
       open(p, param.l, [body]);
@@ -216,7 +236,9 @@ export function makeEditors(ui) {
         // The node's own order, which By curve spreads from first (base) to last (tip).
         const order = Array.isArray(node.params.cutoutOrder) ? node.params.cutoutOrder : [];
         const rank = (c) => { const r = order.indexOf(c.id); return r < 0 ? order.length + m.cutouts.indexOf(c) : r; };
-        const list = [...m.cutouts].sort((a, b) => rank(a) - rank(b));
+        // Trims are for tubes; leaves pick from the rest.
+        const leafCuts = m.cutouts.filter((c) => !c.trim);
+        const list = [...leafCuts].sort((a, b) => rank(a) - rank(b));
         list.forEach((c, i) => {
           const on = !Array.isArray(pick) || pick.includes(c.id);
           const move = (d) => {
@@ -226,9 +248,9 @@ export function makeEditors(ui) {
             changed({ layout: true }); commit(); draw();
           };
           grid.append(cutThumb(m, c, on, (v) => {
-            const now = Array.isArray(node.params.cutoutPick) ? node.params.cutoutPick : m.cutouts.map((x) => x.id);
+            const now = Array.isArray(node.params.cutoutPick) ? node.params.cutoutPick : leafCuts.map((x) => x.id);
             const next = v ? [...new Set([...now, c.id])] : now.filter((id) => id !== c.id);
-            node.params.cutoutPick = next.length === m.cutouts.length ? null : next;
+            node.params.cutoutPick = next.length === leafCuts.length ? null : next;
             changed({ layout: true }); commit(); draw();
           }, { first: i === 0, last: i === list.length - 1, move }));
         });

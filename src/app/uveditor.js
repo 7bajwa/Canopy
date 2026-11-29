@@ -9,6 +9,7 @@ import { meshKinds } from '../engine/expand.js';
 import { tubeUv, tubeMatKey, remapTubeUv } from './pack.js';
 import { snapBar, snapOn, snapTo, TURN_STEP, SCALE_STEP } from './snap.js';
 import { uvTris, boxMap } from './uvwire.js';
+import { defaultParams } from '../graph/schema.js';
 
 const FIELDS = [['tileU', 'Tile U'], ['tileV', 'Tile V'], ['offsetU', 'Offset U'], ['offsetV', 'Offset V'], ['uvAngle', 'Angle', '°']];
 const sub = (p, q) => [p[0] - q[0], p[1] - q[1]];
@@ -161,18 +162,36 @@ export function makeUvEditor({ editCutouts }) {
     cutBtn = el('button', 'mini', 'Edit cutouts…'); cutBtn.title = 'Shape the cutout meshes of this material';
     cutBtn.addEventListener('click', () => mat && editCutouts(mat));
     snaps = snapBar('uv', ['move', 'turn', 'scale']);
-    bar.append(fitBtn, cutBtn, snaps);
+    const resetBtn = el('button', 'mini', 'Reset'); resetBtn.title = 'Put Tile, Offset and Angle back to their defaults';
+    resetBtn.addEventListener('click', () => {
+      if (!node || !boxed()) return;
+      const d = defaultParams(node.type);
+      apply(Object.fromEntries(FIELDS.map(([k]) => [k, d[k] ?? (k.startsWith('tile') ? 1 : 0)])), false); commit(); fillFields(); fit(); draw();
+    });
+    bar.append(fitBtn, resetBtn, cutBtn, snaps);
     fieldBox = el('div', '');
     fieldBox.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-    hint = el('p', 'hint', 'Drag inside the box to move it, its corner dot to scale it, the dot past its edge to turn it. Right-drag pans, the wheel zooms.');
+    hint = el('p', 'hint', 'Drag inside the box to move it, its corner dot to scale it, the dot past its edge to turn it. Right-drag or two fingers pan; the wheel or a pinch zooms.');
     panel.body.append(info, canvas, bar, fieldBox, hint);
     const at = (e) => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Fingers on the canvas: one edits (or pans when there is no box), two pan and pinch-zoom.
+    const touches = new Map();
+    const pinchOf = () => { const [a, b] = [...touches.values()]; return { m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 }; };
     canvas.addEventListener('pointerdown', (e) => {
       if (!node) return;
-      e.preventDefault(); canvas.setPointerCapture(e.pointerId);
+      e.preventDefault(); try { canvas.setPointerCapture(e.pointerId); } catch { /* a finger already gone */ }
       const s = at(e); const P = { ...node.params }; const q = quad();
-      if (!boxed() && e.button === 0) return;
+      if (e.pointerType === 'touch') {
+        touches.set(e.pointerId, s);
+        if (touches.size === 2) {
+          // A second finger cancels what the first one began.
+          if (drag && !drag.pan && drag.P) { Object.assign(node.params, drag.P); changed({ draft: true }); }
+          drag = { pinch: pinchOf() }; return;
+        }
+        if (touches.size > 2) return;
+      }
+      if (!boxed() && e.button === 0) { drag = { pan: s }; return; }
       const near = (p) => Math.hypot(...sub(toS(p), s)) < (matchMedia('(pointer: coarse)').matches ? 18 : 10);
       if (e.button === 1 || e.button === 2) drag = { pan: s };
       else if (near(turnDot(q))) { const m = [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2]; drag = { turn: true, P, m, a0: Math.atan2(...sub(toUv(s), m).reverse()) }; }
@@ -182,6 +201,14 @@ export function makeUvEditor({ editCutouts }) {
     canvas.addEventListener('pointermove', (e) => {
       if (!drag) return;
       const s = at(e); const u = toUv(s); const { P } = drag;
+      if (touches.has(e.pointerId)) touches.set(e.pointerId, s);
+      if (drag.pinch) {
+        if (touches.size < 2) return;
+        const now = pinchOf(); const was = drag.pinch;
+        const k = Math.min(20000, Math.max(10, view.k * (now.d / was.d)));
+        view.x = now.m[0] - ((was.m[0] - view.x) / view.k) * k; view.y = now.m[1] - ((was.m[1] - view.y) / view.k) * k; view.k = k;
+        drag.pinch = now; draw(); return;
+      }
       if (drag.pan) { view.x += s[0] - drag.pan[0]; view.y += s[1] - drag.pan[1]; drag.pan = s; draw(); return; }
       const by = (v) => (snapOn('uv', 'move', e) ? snapTo(v, UV_STEP) : v);
       if (drag.move) apply({ offsetU: by((+P.offsetU || 0) + u[0] - drag.u0[0]), offsetV: by((+P.offsetV || 0) + u[1] - drag.u0[1]) });
@@ -203,7 +230,13 @@ export function makeUvEditor({ editCutouts }) {
       }
       draw();
     });
-    const up = () => { if (drag && !drag.pan) { changed({ layout: true }); commit(); fillFields(); } drag = null; };
+    const up = (e) => {
+      const wasTouch = touches.delete(e.pointerId);
+      if (drag?.pinch) { if (!touches.size) drag = null; return; }
+      if (wasTouch && touches.size) return;
+      if (drag && !drag.pan) { changed({ layout: true }); commit(); fillFields(); }
+      drag = null;
+    };
     canvas.addEventListener('pointerup', up);
     canvas.addEventListener('pointercancel', up);
     canvas.addEventListener('wheel', (e) => {

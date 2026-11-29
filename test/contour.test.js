@@ -1,4 +1,4 @@
-// Auto detect by contours: islands, holes, edge length, inner rings, speed.
+// Auto detect by contours: islands, holes, point counts, the middle row, speed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contourCutouts } from '../src/leaf/contour.js';
@@ -37,7 +37,7 @@ test('two blobs make two cutouts whose outlines hug them', () => {
 
 test('a ring keeps its hole as negative space', () => {
   const outer = ellipse(100, 100, 80, 80); const hole = ellipse(100, 100, 35, 35);
-  const [c, ...rest] = contourCutouts(image(200, 200, (x, y) => outer(x, y) && !hole(x, y)), { segment: 16 });
+  const [c, ...rest] = contourCutouts(image(200, 200, (x, y) => outer(x, y) && !hole(x, y)), { holes: true });
   assert.equal(rest.length, 0);
   assert.equal(c.holesPx.length, 1);
   // No triangle sits in the hole.
@@ -50,15 +50,13 @@ test('a ring keeps its hole as negative space', () => {
   }
 });
 
-test('specks are skipped, edges run near the chosen length, and the middle has fewer points', () => {
+test('specks are skipped and the point counts asked for are kept', () => {
   const big = ellipse(120, 120, 100, 100);
-  const cuts = contourCutouts(image(260, 260, (x, y) => big(x, y) || (x > 257 && y > 257)), { segment: 20, minArea: 64 });
+  const cuts = contourCutouts(image(260, 260, (x, y) => big(x, y) || (x > 257 && y > 257)), { outer: 30, inner: 5, minArea: 64 });
   assert.equal(cuts.length, 1);
   const c = cuts[0];
-  const lens = c.outlinePx.map((p, i) => { const q = c.outlinePx[(i + 1) % c.outlinePx.length]; return Math.hypot(q[0] - p[0], q[1] - p[1]); }).sort((x, y) => x - y);
-  const median = lens[lens.length >> 1];
-  assert.ok(median > 12 && median < 28, `median edge ${median}`);
-  assert.ok(c.innerPx.length > 0 && c.innerPx.length < c.outlinePx.length * 1.5);
+  assert.equal(c.outlinePx.length, 30);
+  assert.equal(c.innerPx.length, 5);
   assert.ok(c.mesh.tris.length > 0 && c.stats.quads > 0);
 });
 
@@ -70,14 +68,14 @@ test('a big atlas of many leaves runs quickly', () => {
   assert.ok(performance.now() - t0 < 4000, `${Math.round(performance.now() - t0)} ms`);
 });
 
-test('the middle line option adds a row of points along the leaf', async () => {
+test('inner points make a row along the middle of the leaf', async () => {
   const { contourCutouts } = await import('../src/leaf/contour.js');
   const w = 60; const h = 200; const data = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (((x - 30) / 20) ** 2 + ((y - 100) / 90) ** 2 < 1) data[(y * w + x) * 4 + 3] = 255;
-  const plain = contourCutouts({ width: w, height: h, data }, { inner: false, segment: 16 });
-  const mid = contourCutouts({ width: w, height: h, data }, { inner: false, midline: true, segment: 16 });
+  const plain = contourCutouts({ width: w, height: h, data }, { inner: 0 });
+  const mid = contourCutouts({ width: w, height: h, data }, { inner: 8 });
   assert.equal(plain[0].innerPx.length, 0);
-  assert.ok(mid[0].innerPx.length >= 6, `points along the middle: ${mid[0].innerPx.length}`);
+  assert.equal(mid[0].innerPx.length, 8, `points along the middle: ${mid[0].innerPx.length}`);
   assert.ok(mid[0].innerPx.every(([x]) => Math.abs(x - 30) < 4), 'they lie on the middle');
 });
 

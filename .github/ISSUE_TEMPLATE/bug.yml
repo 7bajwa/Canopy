@@ -1,0 +1,33 @@
+name: Bug report
+description: Something in Canopy is broken or does not work as it should.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: "1. Open the Broadleaf tree\n2. Turn on Avoid\n3. The leaves disappear"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Canopy version
+      description: Filled in when you use Help › Report a bug in Canopy.
+      placeholder: "0.50.0"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Windows, Android or Web (and the browser, if Web).
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Plant file, screenshots or video
+      description: Drag in a .canopy file (zip it first), screenshots or a short video if you can.

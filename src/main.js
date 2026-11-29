@@ -3,12 +3,13 @@ import '@fontsource/poppins/latin-400.css';
 import '@fontsource/poppins/latin-500.css';
 import '@fontsource/poppins/latin-600.css';
 import './style.css';
-import { doc, on, loadGraph, resetHistory, regenerate, commit, undo, redo, setAutosaver, groupSelected, changed, addNode, connect, select, selected, primary, mergeNodes, hasEdits, removeNodes, duplicate, emit, setHistoryLimit, nodeById } from './app/doc.js';
+import { doc, on, loadGraph, resetHistory, regenerate, commit, undo, redo, setAutosaver, groupSelected, changed, addNode, connect, select, selected, primary, mergeNodes, hasEdits, removeNodes, duplicate, emit, setHistoryLimit, nodeById, setImageReader } from './app/doc.js';
+import { slotPixels } from './app/textures.js';
 import { NODE_TYPES, socketsOf, kindFits, clone, defaultParams } from './graph/schema.js';
 import { makeApi, startBridge, stopBridge } from './app/aibridge.js';
 import { makeLibrary } from './app/library.js';
-import { makeCards } from './app/cards.js';
-import { checkForUpdate } from './app/updater.js';
+import { makeCards, bakedCards } from './app/cards.js';
+import { checkForUpdate, VERSION } from './app/updater.js';
 import { GraphView, setTextScale, NODE_W, setGraphPalette, sectionParams } from './app/graphview.js';
 import { Viewport } from './app/viewport.js';
 import { attachInput } from './app/input.js';
@@ -32,11 +33,15 @@ import { applyTheme, themeOf } from './app/themes.js';
 import { WIND_PRESETS } from './graph/defs-unified.js';
 import { GROWTH_PRESETS } from './engine/growth.js';
 import { dockAt } from './app/dock.js';
-import { readSample, readDocumentText, pathOf, saveDocument, readDocumentFile, saveNodes, parseDocument, pickFile, readDataUrl, importMesh, downloadImage, autosave, loadAutosave, documentText, downloadText, safeName, storeBackup, forgetFile, writeTablet } from './app/io.js';
+import { readSample, readDocumentText, pathOf, saveDocument, readDocumentFile, saveNodes, parseDocument, pickFile, readDataUrl, importMesh, downloadImage, autosave, loadAutosave, documentText, downloadText, safeName, storeBackup, forgetFile, writeTablet, versionNote } from './app/io.js';
 import { makeBackups, backupName } from './app/backup.js';
 import { setUnits, lengthUnit } from './app/units.js';
-import { initWindows, movable, resetWindows } from './app/winmove.js';
+import { initWindows, movable, resetWindows, popOut } from './app/winmove.js';
 import { commandFor } from './app/shortcuts.js';
+import { startStats, count } from './app/stats.js';
+import { palmGuard } from './app/palm.js';
+import { makeCleanup } from './app/cleanup.js';
+import { cleanFolder } from './app/folders.js';
 
 const $ = (s) => document.querySelector(s);
 const stage = $('#stage');
@@ -49,11 +54,11 @@ const PREFS_KEY = 'canopy-prefs';
 function storedPrefs() {
   try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; }
 }
-const prefs = { shadows: view.renderer.shadowMap.enabled, snap: false, graphDim: 1, layout: 'overlay', ui: 1, text: 1, varShow: 'box', fadeOn: true, fadeStrength: 0.85, fadeSize: 1.25, exposure: 1, envLight: 0.55, navAt: 'middle', units: 'metric', windMin: 0, windMax: 10, gustFreq: 6, windSpeed: 1, windDir: 20, scaleShow: 'both', backupMin: 15, undoSteps: 80, shading: 'pbr', theme: 'forest', grid: true, gizmo: true,
+const prefs = { shadows: view.renderer.shadowMap.enabled, snap: false, graphDim: 1, layout: 'overlay', ui: 1, text: 1, varShow: 'box', fadeOn: false, fadeStrength: 0.85, fadeSize: 1.25, exposure: 1, envLight: 0.55, navAt: 'middle', units: 'metric', windMin: 0, windMax: 10, gustFreq: 6, windSpeed: 1, windDir: 20, scaleShow: 'both', backupMin: 15, undoSteps: 80, shading: 'pbr', theme: 'forest', grid: true, gizmo: true,
   focus: 'auto', splitAt: 0.5, toolGroups: {}, wireColor: '#000000', wireOpacity: 0.35, dials: true, dialSize: 48, gizmoSize: 96, sunYaw: 38, navY2d: null, navY3d: null,
-  texturesInFile: 'embed', renderSize: 2048, renderHeight: null, renderCamera: 'frame', renderGrid: false, renderPost: {}, glow: false, renderFigure: false, renderGround: true, renderBg: 'clear', renderBgColor: '#11160f', backupOn: true, aiBridge: false, devMode: false, updateCheck: true, updateAuto: false,
+  texturesInFile: 'embed', renderSize: 2048, renderHeight: null, renderCamera: 'frame', renderGrid: false, renderPost: {}, glow: false, renderFigure: false, renderGround: true, renderBg: 'scene', renderBgColor: '#11160f', backupOn: true, aiBridge: false, devMode: false, updateCheck: true, updateAuto: false, stats: false, palmReject: true, sceneEnv: 'sky', sceneBg: false, envRot: 0, toneMap: 'neutral', sunPower: 3.2, sunColor: '#fff4e0', skyLight: 0.7, shadowRes: 2048,
   groundOn: true, groundColor: '#3a4a30', groundOpacity: 0.35, groundSize: 200, groundGrid: true, groundShadow: true, swapViews: true, barAt: 'top', navWall2d: null, navWall3d: null, customThemes: {}, xfBox: 'touch',
-  unitLen: 'cm', statusOn: true, statusSize: 1, tipOn: true, tipDelay: 3, welcome: true, varyDefault: 0, hoverOpen: false, hoverDelay: 0.4, webBackup: 'ask', figures: {}, keys: {}, win: {}, barW: null, barRows: 1, barFold: false, ...storedPrefs() };
+  unitLen: 'cm', statusOn: true, statusSize: 1, tipOn: true, tipDelay: 3, welcome: true, varyDefault: 0, hoverOpen: false, hoverDelay: 0.4, webBackup: 'ask', figures: {}, keys: {}, win: {}, barW: null, barRows: 1, barFold: false, projectDir: '', textureFolder: '', ...storedPrefs() };
 const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
 // Pictures were square before height had its own setting.
 prefs.renderHeight ??= prefs.renderSize;
@@ -99,6 +104,30 @@ function placePopup(p) {
 }
 
 // A plain list: { label, fn }, { head } for a heading, { sep: true } for a dividing line; `keep` leaves it open.
+// Opens a new GitHub issue from one of the forms in .github/ISSUE_TEMPLATE, with the version and platform filled in.
+function issue(template) {
+  const platform = window.Capacitor?.isNativePlatform?.() ? 'Android' : /Electron/.test(navigator.userAgent) ? 'Windows' : 'Web';
+  const q = new URLSearchParams({ template, version: VERSION, platform });
+  open(`https://github.com/7bajwa/Canopy/issues/new?${q}`, '_blank', 'noopener');
+}
+
+const palmOn = () => prefs.palmReject !== false;
+const cleanup = makeCleanup({ toast: (t) => toast(t) });
+palmGuard(document, palmOn);
+// Displacement pictures for the build, at most 1024 pixels across so they travel to the worker quickly.
+setImageReader(async ({ name, adjust }) => {
+  const img = await slotPixels(name, adjust ? { kind: 'displace', a: adjust } : null, doc.assets);
+  if (!img) return null;
+  const k = Math.min(1, 1024 / Math.max(img.width, img.height));
+  if (k === 1) return { width: img.width, height: img.height, data: img.data };
+  const a = document.createElement('canvas'); a.width = img.width; a.height = img.height; a.getContext('2d').putImageData(img, 0, 0);
+  const w = Math.max(1, Math.round(img.width * k)); const h = Math.max(1, Math.round(img.height * k));
+  const b = document.createElement('canvas'); b.width = w; b.height = h;
+  const g = b.getContext('2d', { willReadFrequently: true }); g.drawImage(a, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h);
+  return { width: w, height: h, data: d.data };
+});
+
 function menu(p, items) {
   popup.replaceChildren();
   popup.classList.remove('add');
@@ -210,6 +239,9 @@ const newNode = (type, x, y) => {
   const n = addNode(type, x, y);
   // Tabs start with the first one open, so the settings of a new node are one glance away.
   if (NODE_TYPES[type].tabs) n.tab = NODE_TYPES[type].tabs[0];
+  // A new plant's canopy_mat is what new nodes wear until another material is picked.
+  const plain = doc.graph.materials?.find((m) => m.name === 'canopy_mat');
+  if (plain && 'material' in n.params && !n.params.material) n.params.material = plain.id;
   // Settings, System: every value that can vary starts with this much, for a more natural look from the start.
   if (+prefs.varyDefault > 0) {
     const vary = { ...n.params.vary };
@@ -412,6 +444,14 @@ function graphRegion() {
   return { x: NAV_W, y: top, w: free - NAV_W, h };
 }
 
+// Full view (Shift+Tab): the plant alone, without bars and panels; again brings everything back as it was.
+let zenFrom = null;
+function toggleZen() {
+  const on = !document.body.classList.contains('zen');
+  document.body.classList.toggle('zen', on);
+  if (on) { zenFrom = prefs.layout; if (prefs.layout !== 'tree') setLayout('tree'); toast('Full view. Shift+Tab brings the bars back.', 2000); } else if (zenFrom && zenFrom !== prefs.layout) setLayout(zenFrom);
+  requestAnimationFrame(() => dispatchEvent(new Event('resize')));
+}
 function setLayout(mode) {
   prefs.layout = mode;
   savePrefs();
@@ -475,7 +515,9 @@ const ui = {
     editCutouts(m);
   },
   openMaterials: (id) => matEditor.open(id),
-  modalOpen: () => atlas.isOpen() || !settingsEl.hidden || matEditor.isOpen() || packer.isOpen() || !welcomeEl.hidden,
+  navMap: () => prefs.navMap || 'canopy',
+  // Tool windows stay open beside the work: they hold the keys only while they have the focus.
+  modalOpen: () => packer.isOpen() || !welcomeEl.hidden || !!document.activeElement?.closest?.('#atlas, #materials, #settings'),
   save: () => saveFile(false),
   cycleLayout: () => setLayout(LAYOUTS[(LAYOUTS.indexOf(prefs.layout) + 1) % LAYOUTS.length]),
   setMode,
@@ -511,6 +553,7 @@ const atlas = new AtlasEditor($('#atlas'), {
 const editCutouts = (m) => { matEditor.open(m.id); matEditor.dock(true); atlas.open(m); };
 const matEditor = new MaterialEditor($('#materials'), {
   toast,
+  mapNames: () => prefs.mapNames || {},
   editCutouts: (m) => editCutouts(m),
 });
 canopy.atlas = atlas;
@@ -521,13 +564,15 @@ bake = new BakePanel($('#bake'), $('#bake-frame'), {
 });
 view.onCamera = () => { gizmo.draw(); bake.viewMoved(); };
 const packer = new TexturePacker($('#packer'), {
-  toast,
-  editShape: (matId, cutId) => { const m = doc.graph.materials?.find((x) => x.id === matId); if (!m) return; matEditor.open(m.id); matEditor.dock(true); atlas.openOn(m, cutId); },
+  toast, view,
+  // tool: 'edit' opens the cutout's points in 2D, 'shape3d' (the default) in 3D.
+  editShape: (matId, cutId, tool) => { const m = doc.graph.materials?.find((x) => x.id === matId); if (!m) return; matEditor.open(m.id); matEditor.dock(true); atlas.openOn(m, cutId, tool); },
 });
 Object.assign(canopy, { bake, packer });
 const uvEditor = makeUvEditor({ editCutouts: (m) => editCutouts(m) });
 
 // ---- Settings ----
+const SCENE_KEYS = ['sceneEnv', 'sceneBg', 'envRot', 'toneMap', 'sunPower', 'sunColor', 'skyLight', 'shadowRes'];
 function applyPref(k) {
   const v = prefs[k];
   const root = document.documentElement.style;
@@ -552,6 +597,7 @@ function applyPref(k) {
   if (k === 'varShow') { graph.varBox = v === 'box'; doc.layoutVersion++; graph.invalidate(); }
   if (k === 'fadeStrength') stage.style.setProperty('--fade', v);
   if (k === 'exposure' || k === 'envLight') view.setLook(prefs.exposure, prefs.envLight);
+  if (SCENE_KEYS.includes(k) || (k === 'sunYaw' && prefs.sceneEnv === 'sky')) view.setScene(prefs);
   if (k === 'fadeOn' || k === 'fadeSize') placeFade();
   if (k === 'ui' || k === 'layout' || k === 'splitAt') layout();
   if (k === 'focus') applyFocus();
@@ -567,6 +613,7 @@ function applyPref(k) {
   if (k.startsWith('ground')) view.setGround({ on: prefs.groundOn, color: prefs.groundColor, opacity: prefs.groundOpacity, size: prefs.groundSize, shadow: prefs.groundShadow, grid: prefs.groundGrid });
   if (k === 'aiBridge') { if (v) startBridge(aiApi()); else stopBridge(); }
   if (k === 'backupOn') { if (v) startBackups(); else { backups.stop(); press('backup', false); } }
+  if (k === 'projectDir') window.canopyApp?.setProjectDir?.(cleanFolder(v));
 }
 function setPref(k, v) { prefs[k] = v; savePrefs(); applyPref(k); }
 const applyGust = () => view.setGust({ min: prefs.windMin, max: prefs.windMax, freq: prefs.gustFreq, speed: prefs.windSpeed, dir: prefs.windDir });
@@ -671,6 +718,17 @@ function placeNavs() {
       Object.assign(st, { left: `${(lo + (hi - lo) * (at ?? 0.5)) * 100}%`, transform: 'translateX(-50%)' });
     }
     Object.assign(n.style, st);
+    // Centred on a spot near a corner, the box (and its grip) would hang off the stage: pull it back in.
+    const r = n.getBoundingClientRect(); const m = 4;
+    if (r.width && (r.top < s.top + m || r.bottom > s.bottom - m)) {
+      const top = Math.max(s.top + m, Math.min(s.bottom - m - r.height, r.top)) - s.top;
+      Object.assign(n.style, { top: `${top / ui}px`, bottom: 'auto', transform: wall === 'top' || wall === 'bottom' ? 'translateX(-50%)' : 'none' });
+    }
+    const r2 = n.getBoundingClientRect();
+    if (r2.width && (r2.left < s.left + m || r2.right > s.right - m)) {
+      const left = Math.max(s.left + m, Math.min(s.right - m - r2.width, r2.left)) - s.left;
+      Object.assign(n.style, { left: `${left / ui}px`, right: 'auto', transform: n.style.transform === 'translateY(-50%)' ? 'translateY(-50%)' : 'none' });
+    }
   }
 }
 for (const which of ['2d', '3d']) {
@@ -862,7 +920,6 @@ for (const b of document.querySelectorAll('#dials .dial-btn')) b.addEventListene
 const settingsEl = $('#settings');
 const closeSettings = () => { settingsEl.hidden = true; };
 settingsEl.querySelector('[data-close]').addEventListener('click', closeSettings);
-settingsEl.addEventListener('pointerdown', (e) => { if (e.target === settingsEl) closeSettings(); });
 settingsEl.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSettings(); e.stopPropagation(); });
 
 // 'lines' shows only the splines, like one more shading; picking a shading goes back to 'mesh'.
@@ -882,13 +939,17 @@ function setShading(mode) {
   for (const b of document.querySelectorAll('[data-shade]')) b.setAttribute('aria-pressed', b.dataset.shade === mode);
 }
 
-// The LOD button reads LOD1, LOD2... and lights up while the view is not at LOD0.
+// The LOD button reads LOD1, LOD2... and lights up while the view is not at LOD0. Cards baked for this plant come
+// after the last LOD (at doc.lods), shown in the plant's place.
 function showLod() {
-  doc.viewLod = Math.min(doc.viewLod, doc.lods - 1);
+  const cards = bakedCards();
+  doc.viewLod = Math.min(doc.viewLod, doc.lods - (cards ? 0 : 1));
   const b = $('[data-act=lod]'); const n = doc.viewLod;
   b.textContent = n ? `LOD${n}` : 'LOD';
   b.setAttribute('aria-pressed', n > 0);
+  view.showCards(cards && n === doc.lods ? cards : null);
 }
+document.addEventListener('canopy:cards-baked', showLod);
 
 const press = (act, on) => $(`[data-act=${act}]`).setAttribute('aria-pressed', on);
 
@@ -999,6 +1060,8 @@ async function openGraph(g, name, assets) {
   await ensureCutouts(g);
   view.fitNext = true;
   loadGraph(g, name);
+  // Cards baked for the plant before are not this one's.
+  showLod();
   // Connectors moved to the node headers, so plants without a saved left-to-right layout get one.
   if (!doc.graph.settings.layoutV) {
     graph.tidy();
@@ -1048,7 +1111,7 @@ async function startFresh() {
   // The name is edited in the toolbar, so a new plant opens at once.
   const title = 'Untitled';
   forgetFile(); savedOnce = false;
-  openGraph({ nodes: [], links: [], groups: [], materials: [], settings: { seed: 1 } }, title, {});
+  openGraph({ nodes: [], links: [], groups: [], materials: [newMaterial('canopy_mat', { color: '#5f9a35' })], settings: { seed: 1 } }, title, {});
   toast('Empty. Use the Spline and Mesh icons on top, or press Space, to add your first node.');
 }
 
@@ -1059,9 +1122,11 @@ async function openFile() {
     const d = await readDocumentFile(f);
     forgetFile(); window.canopyApp?.setCurrent?.(pathOf(f)); savedOnce = true;
     await openGraph(d.graph || { nodes: d.nodes, links: d.links, groups: [], settings: {} }, f.name.replace(/\.\w+$/, '') || d.name, { ...doc.assets, ...d.assets });
-    missingPictures(d);
+    missingPictures(d); noteVersion(d);
   } catch (e) { toast(e.message, 5000); }
 }
+// After a file opens: pictures that weren't found, and a note when another Canopy version made it.
+const noteVersion = (d) => { const t = versionNote(d); if (t) setTimeout(() => toast(t, 7000), 1500); };
 const missingPictures = (d) => { if (d.missingPictures) toast(`${d.missingPictures} texture${d.missingPictures > 1 ? 's were' : ' was'} not found where the file says. Load them again in the Material editor.`, 7000); };
 // Saving keeps a small picture of the plant in the file.
 // The PC app says what the file was called; the plant takes that name, so the two stay alike.
@@ -1079,28 +1144,66 @@ window.canopyApp?.onOpenFile?.(async ({ name, text, dir }) => {
     const d = await readDocumentText(text, dir);
     savedOnce = true;
     await openGraph(d.graph || { nodes: d.nodes, links: d.links, groups: [], settings: {} }, d.name || name.replace(/\.\w+$/, ''), d.assets || {});
-    missingPictures(d);
+    missingPictures(d); noteVersion(d);
   } catch (e) { toast(e.message, 5000); }
 });
 
 async function importNodes() {
   const f = await pickFile('.canopy,application/json');
   if (!f) return;
+  try { mergeDocument(parseDocument(await f.text()), f.name); } catch (e) { toast(e.message, 5000); }
+}
+// Nodes of another file join this plant, with the materials and pictures they use.
+function mergeDocument(d, fileName) {
+  const nodes = d.graph?.nodes || d.nodes; const links = d.graph?.links || d.links;
+  Object.assign(doc.assets, d.assets);
+  const have = new Set((doc.graph.materials ||= []).map((m) => m.id));
+  for (const m of d.graph?.materials || d.materials || []) if (!have.has(m.id)) doc.graph.materials.push(m);
+  const w = graph.toWorld(stage.clientWidth * 0.3, stage.clientHeight * 0.3);
+  const x0 = Math.min(...nodes.map((n) => n.x || 0)); const y0 = Math.min(...nodes.map((n) => n.y || 0));
+  select(mergeNodes(nodes, links, w.x - x0, w.y - y0));
+  changed({ layout: true });
+  commit();
+  toast(`Imported ${nodes.length} node${nodes.length === 1 ? '' : 's'} from ${fileName}.`, 2500);
+}
+
+// Import: one picker for everything Canopy reads, and what arrives decides what happens. A mesh becomes a Mesh
+// node; cutouts a new material with them; a plant or node file joins this plant (or opens, into an empty scene).
+const MESH_EXT = ['obj', 'fbx', 'glb', 'gltf'];
+async function importAny() {
+  const f = await pickFile('.canopy,.zip,.json,.obj,.fbx,.glb,.gltf,application/json,application/zip');
+  if (!f) return;
+  const ext = f.name.split('.').pop().toLowerCase();
+  if (MESH_EXT.includes(ext)) { importMeshFile(f); return; }
   try {
-    const d = parseDocument(await f.text());
-    const nodes = d.graph?.nodes || d.nodes; const links = d.graph?.links || d.links;
-    Object.assign(doc.assets, d.assets);
-    const w = graph.toWorld(stage.clientWidth * 0.3, stage.clientHeight * 0.3);
-    const x0 = Math.min(...nodes.map((n) => n.x || 0)); const y0 = Math.min(...nodes.map((n) => n.y || 0));
-    select(mergeNodes(nodes, links, w.x - x0, w.y - y0));
-    changed({ layout: true });
-    commit();
-  } catch (e) { toast(e.message, 5000); }
+    if (ext !== 'zip') {
+      let raw = null;
+      try { raw = JSON.parse(await f.text()); } catch { throw new Error('Canopy can import .canopy plants and nodes, cutouts (.json) and OBJ, FBX, GLB or glTF meshes.'); }
+      if (raw?.kind === 'cutouts') { await importCutouts(raw, f.name); return; }
+    }
+    const d = await readDocumentFile(f);
+    if (!doc.graph.nodes.length && d.graph) {
+      forgetFile(); savedOnce = false;
+      await openGraph(d.graph, f.name.replace(/\.\w+$/, '') || d.name, { ...doc.assets, ...d.assets });
+      missingPictures(d); noteVersion(d);
+    } else mergeDocument(d, f.name);
+  } catch (e) { toast(e.message, 6000); }
+}
+// Cutouts from a file arrive as a new material holding them, open in the cutout editor.
+async function importCutouts(data, fileName) {
+  const m = newMaterial(fileName.replace(/\.\w+$/, '').replace(/[-_ ]?cutouts$/i, '') || 'Cutouts');
+  (doc.graph.materials ||= []).push(m);
+  const n = primary();
+  if (n && 'material' in n.params && !n.params.material) n.params.material = m.id;
+  changed({ layout: true }); commit();
+  matEditor.open(m.id); matEditor.dock(true);
+  await atlas.open(m);
+  if (await atlas.importData(data)) toast(`Made the material ${m.name} with the cutouts. Pick it on a node's Material tab.`, 4000);
 }
 
 // A mesh arrives as a Scene object node, which can then be grown on, avoided, sliced with or filled.
-async function importMeshFile() {
-  const f = await pickFile('.obj,.fbx,.glb,.gltf');
+async function importMeshFile(file) {
+  const f = file || await pickFile('.obj,.fbx,.glb,.gltf');
   if (!f) return;
   try {
     const { texture, ...obj } = await importMesh(f);
@@ -1132,7 +1235,8 @@ const actions = {
   ]),
   save: () => saveFile(false),
   saveAs: () => saveFile(true),
-  import: importMeshFile,
+  import: importAny,
+  cleanup: () => cleanup.open(),
   backup() {
     setPref('backupOn', !backups.running());
     toast(prefs.backupOn ? `Backups on: every ${prefs.backupMin} minutes while the plant changes.` : 'Backups are off.');
@@ -1179,6 +1283,7 @@ const actions = {
     menu({ x: back ? r.left - s.left - 6 : r.right - s.left + 6, y: r.top - s.top, back }, [
       { head: 'Show in the 3D view' },
       ...Array.from({ length: doc.lods }, (_, i) => ({ label: `LOD${i}`, on: i === doc.viewLod, keep: true, fn: () => show(i) })),
+      ...(bakedCards() ? [{ label: `LOD${doc.lods}: cards`, title: `${bakedCards().label}, from Cards bake. Bake again after changing the plant`, on: doc.viewLod === doc.lods, keep: true, fn: () => show(doc.lods) }] : []),
       { sep: true },
       { label: 'Add a LOD', disabled: doc.lods >= 8, keep: true, fn: () => count(doc.lods + 1) },
       { label: `Remove LOD${doc.lods - 1}`, disabled: doc.lods <= 1, keep: true, fn: () => count(doc.lods - 1) },
@@ -1224,6 +1329,15 @@ const actions = {
   cards: () => cards.open(),
   life: () => life.open(),
   undo, redo,
+  help: (b) => menu(under(b), [
+    { label: 'Help', title: 'The node reference and guide', fn: () => open('./docs/index.html', '_blank', 'noopener') },
+    { label: 'Welcome page', fn: () => showWelcome() },
+    { label: 'GitHub Page', title: 'Canopy on GitHub', fn: () => open('https://github.com/7bajwa/Canopy', '_blank', 'noopener') },
+    { sep: true },
+    { label: 'Report a bug', title: 'Tell us what went wrong (on GitHub)', fn: () => issue('bug.yml') },
+    { label: 'Feature request', title: 'Ask for something new (on GitHub)', fn: () => issue('feature.yml') },
+    { label: 'Request a plant', title: 'Ask for a plant for the library (on GitHub)', fn: () => issue('plant.yml') },
+  ]),
   prefs: () => openSettings(settingsEl, prefs, setPref, { resetLayout, status: setStatus }),
   seed() {
     doc.graph.settings.seed = Math.floor(Math.random() * 99999);
@@ -1234,7 +1348,7 @@ const actions = {
 
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]');
-  if (b) { closePopups(); actions[b.dataset.act](b); return; }
+  if (b) { closePopups(); count(b.dataset.act); actions[b.dataset.act](b); return; }
   const m = e.target.closest('[data-mode]');
   if (m) { setMode('lines'); return; }
   const s = e.target.closest('[data-shade]');
@@ -1268,11 +1382,13 @@ function stepTab(d) {
   changed({ layout: true, rebuild: false });
 }
 function runCommand(id) {
+  count(id);
   const lay = { layoutOverlay: 'overlay', layoutSplit: 'split', layoutTree: 'tree', layoutGraph: 'graph' }[id];
   if (lay) { setLayout(lay); return; }
   const extra = {
     library: () => library.show(), toolbar: () => setPref('barFold', !prefs.barFold), welcome: () => showWelcome(),
-    nextTab: () => stepTab(1), prevTab: () => stepTab(-1), open: openFile,
+    nextTab: () => stepTab(1), prevTab: () => stepTab(-1), open: openFile, zen: toggleZen,
+    docs: () => open('./docs/index.html', '_blank', 'noopener'),
   }[id];
   if (extra) { extra(); return; }
   closePopups();
@@ -1280,8 +1396,17 @@ function runCommand(id) {
 }
 
 // ---- Welcome ----
-function showWelcome() { welcomeEl.querySelector('[data-w-start]').checked = prefs.welcome !== false; welcomeEl.hidden = false; }
-const closeWelcome = () => { welcomeEl.hidden = true; };
+function showWelcome() {
+  welcomeEl.querySelector('[data-w-start]').checked = prefs.welcome !== false;
+  // The first time only: usage counts stay off unless ticked here (or later in Settings, System, Privacy).
+  welcomeEl.querySelector('[data-w-privacy]').hidden = !!prefs.privacyAsked;
+  // Saved before the question existed (the old default was on): off until ticked.
+  if (!prefs.privacyAsked && prefs.stats) setPref('stats', false);
+  welcomeEl.querySelector('[data-w-stats]').checked = !!prefs.stats;
+  welcomeEl.hidden = false;
+}
+const closeWelcome = () => { welcomeEl.hidden = true; if (!prefs.privacyAsked) setPref('privacyAsked', true); };
+welcomeEl.querySelector('[data-w-stats]').addEventListener('change', (e) => setPref('stats', e.target.checked));
 welcomeEl.querySelector('[data-close]').addEventListener('click', closeWelcome);
 welcomeEl.addEventListener('pointerdown', (e) => { if (e.target === welcomeEl) closeWelcome(); });
 welcomeEl.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeWelcome(); e.stopPropagation(); });
@@ -1348,12 +1473,24 @@ movable($('#materials .settings-card'), $('#materials h2'), 'materials');
 movable($('#atlas .atlas-card'), $('#atlas .atlas-top'), 'cutouts');
 movable(welcomeEl.querySelector('.settings-card'), welcomeEl.querySelector('.welcome-head'), 'welcome');
 movable($('#bake'), $('#bake h2'), 'bake');
+// Tool windows can go out into windows of their own (another monitor) on a desktop; tablets keep them inside.
+if (!window.Capacitor?.isNativePlatform?.() && !matchMedia('(pointer: coarse)').matches) {
+  for (const [sec, close, title] of [[$('#materials'), () => matEditor.close(), 'Canopy: Materials'], [$('#atlas'), () => atlas.close(), 'Canopy: Cutout editor'], [settingsEl, closeSettings, 'Canopy: Settings']]) {
+    const b = document.createElement('button'); b.className = 'win-pop'; b.textContent = '⧉';
+    b.title = 'Open in a window of its own (for another monitor); again puts it back'; b.setAttribute('aria-label', 'Pop out');
+    b.addEventListener('click', () => { if (!popOut(sec, { title, onOpen: (w) => { takeOverColorInputs(w.document); palmGuard(w.document, palmOn); } }) && sec.ownerDocument === document && !sec.dataset.dockBack) toast('The window could not open; allow popups for Canopy.'); });
+    sec.querySelector('.win-x').before(b);
+    // Closed from its own window's title bar: tidy up as its ✕ would.
+    sec.addEventListener('popin', () => { if (sec.hidden) close(); });
+  }
+}
 // A popup with a title (the curve editor and other value editors) moves by it, and the wide ones resize.
 {
   let grab = null;
   popup.addEventListener('pointerdown', (e) => {
     const h = e.target.closest('#popup > h4:first-child');
-    if (!h) return;
+    // Not from its ✕: capturing the press on the title took the click away from the button.
+    if (!h || e.target.closest('button')) return;
     const r = popup.getBoundingClientRect(); grab = { dx: e.clientX - r.left, dy: e.clientY - r.top }; h.setPointerCapture(e.pointerId);
   });
   popup.addEventListener('pointermove', (e) => {
@@ -1363,6 +1500,14 @@ movable($('#bake'), $('#bake h2'), 'bake');
     popup.style.top = `${Math.max(0, Math.min(s.height - 30, e.clientY - s.top - grab.dy)) / ui}px`;
   });
   popup.addEventListener('pointerup', () => { grab = null; });
+  // Titled popups get a ✕ too.
+  new MutationObserver(() => {
+    const h = popup.querySelector(':scope > h4:first-child');
+    if (!h || h.querySelector('.win-x')) return;
+    const x = document.createElement('button'); x.className = 'win-x'; x.textContent = '✕'; x.title = 'Close'; x.setAttribute('aria-label', 'Close');
+    x.addEventListener('click', () => closePopups());
+    h.append(x);
+  }).observe(popup, { childList: true });
   let t = 0;
   new ResizeObserver(() => {
     if (!popup.classList.contains('wide-pop') || !popup.style.width) return;
@@ -1389,8 +1534,9 @@ function resetLayout() {
 new ResizeObserver(layout).observe(stage);
 
 // ---- Start ----
-for (const k of ['snap', 'ui', 'text', 'varShow', 'graphDim', 'fadeStrength', 'exposure', 'shadows', 'navAt', 'units', 'windDir', 'theme', 'grid', 'gizmo', 'focus', 'toolGroups', 'wireColor', 'gizmoSize', 'sunYaw', 'navY2d', 'groundOn', 'barAt', 'glow', 'undoSteps', 'xfBox', 'statusOn', 'barW']) applyPref(k);
+for (const k of ['snap', 'ui', 'text', 'varShow', 'graphDim', 'fadeStrength', 'exposure', 'sceneEnv', 'shadows', 'navAt', 'units', 'windDir', 'theme', 'grid', 'gizmo', 'focus', 'toolGroups', 'wireColor', 'gizmoSize', 'sunYaw', 'navY2d', 'groundOn', 'barAt', 'glow', 'undoSteps', 'xfBox', 'statusOn', 'barW', 'projectDir']) applyPref(k);
 if (prefs.backupOn) startBackups();
+startStats(() => prefs.stats !== false);
 if (prefs.aiBridge) startBridge(aiApi());
 // Wireframe was a look of its own before; Wiremesh shows the same edges.
 setShading(prefs.shading === 'wireframe' ? 'wiremesh' : prefs.shading);

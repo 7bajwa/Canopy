@@ -31,7 +31,7 @@ export function makeRender({ view, prefs, setPref, toast, download, hide = () =>
       view: thumb || prefs.renderCamera === 'view',
       figure: prefs.renderFigure ? prefs.scaleShow : null,
       ground: prefs.renderGround, grid: !!prefs.renderGrid,
-      bg: prefs.renderBg === 'color' ? prefs.renderBgColor : null,
+      bg: prefs.renderBg === 'color' ? prefs.renderBgColor : null, sceneBg: prefs.renderBg === 'scene',
       hide: hide(),
       filter: neutral() ? null : (img) => postFilter(img, post()),
     };
@@ -42,7 +42,7 @@ export function makeRender({ view, prefs, setPref, toast, download, hide = () =>
     if (!view.meshes.length) { toast('There is no plant to render yet.'); return; }
     const { w, h } = size();
     await download(image());
-    toast(`Saved a ${w} × ${h} image${prefs.renderBg === 'color' ? '' : ' with a see-through background'}.`);
+    toast(`Saved a ${w} × ${h} image${prefs.renderBg === 'clear' ? ' with a see-through background' : ''}.`);
   }
 
   let panel = null; let img = null; let timer = 0;
@@ -81,7 +81,7 @@ export function makeRender({ view, prefs, setPref, toast, download, hide = () =>
       checkField('Ground', prefs.renderGround, (v) => set('renderGround', v)),
       checkField('Ground grid', !!prefs.renderGrid, (v) => set('renderGrid', v)),
       checkField('Scale figure', prefs.renderFigure, (v) => set('renderFigure', v)),
-      selectField('Background', prefs.renderBg, [['clear', 'See-through (PNG)'], ['color', 'A color']], (v) => { set('renderBg', v); draw(); }),
+      selectField('Background', prefs.renderBg, [['scene', 'Scene'], ['clear', 'See-through (PNG)'], ['color', 'A color']], (v) => { set('renderBg', v); draw(); }),
       ...(prefs.renderBg === 'color' ? [colorRow()] : []),
       fold('Filters', [...filters, resetF]),
       go,

@@ -5,6 +5,7 @@ import { el, numberField, selectField, checkField } from './fields.js';
 import { newMaterial } from '../graph/materials.js';
 import { dilate, enhanceNormals, packChannels, colorAdjust } from '../leaf/imgops.js';
 import { cutoutsFromImage } from '../leaf/cutout.js';
+import { zipStore } from './zip.js';
 
 export const EXPORT_DEFAULTS = {
   name: 'Atlas', width: 1024, height: 1024, linked: true, format: 'png', quality: 0.92, opacityInColor: true,
@@ -29,7 +30,7 @@ export function settle(o) {
 // Whether a map has to be made: asked for itself, or used in the packed texture.
 export const needs = (o, k) => !!o.maps?.[k] || (!!o.packed?.on && o.packed.ch.some((c) => c.startsWith(`${k}.`)));
 
-const SIZES = [256, 512, 1024, 2048, 4096, 8192];
+export const SIZES = [256, 512, 1024, 2048, 4096, 8192];
 // Fills the missing settings into o itself (or a new object), keeping the object the open fields write to.
 export function withDefaults(o, d) {
   o ||= {};
@@ -80,25 +81,32 @@ export function exportFields(o, { meshAo = false, only = null } = {}) {
   // Width and height, linked unless the chain is broken; any size can be typed in.
   const size = el('div', 'size-row');
   const pickSize = (k) => {
-    // A box that takes any size, with the usual ones offered in its list.
-    const box = el('input', 'size-num');
-    box.type = 'number'; box.min = 16; box.max = 8192; box.step = 1;
-    box.value = sizeOf(o)[k === 'width' ? 0 : 1];
-    box.setAttribute('list', 'canopy-sizes');
-    box.setAttribute('aria-label', k === 'width' ? 'Width' : 'Height');
-    box.addEventListener('change', () => {
-      const v = Math.max(16, Math.min(8192, Math.round(+box.value) || 1024));
+    // Every usual size in a list, whatever is set now; Custom turns it into a box that takes any size.
+    const cur = sizeOf(o)[k === 'width' ? 0 : 1];
+    const label = k === 'width' ? 'Width' : 'Height';
+    const apply = (v) => {
+      v = Math.max(16, Math.min(8192, Math.round(+v) || 1024));
       o[k] = v;
       if (o.linked) o[k === 'width' ? 'height' : 'width'] = v;
-      size.replaceWith(exportFields(o, { meshAo, only })[0].querySelector('.size-row'));
+      const row = exportFields(o, { meshAo, only })[0].querySelector('.size-row');
+      size.replaceWith(row);
+      row.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const pick = el('select', 'size-num'); pick.setAttribute('aria-label', label);
+    pick.title = 'Pick a size, or Custom to type one';
+    for (const s of SIZES.includes(cur) ? SIZES : [...SIZES, cur].sort((a, b) => a - b)) { const op = el('option', '', String(s)); op.value = s; pick.append(op); }
+    const custom = el('option', '', 'Custom…'); custom.value = 'custom'; pick.append(custom);
+    pick.value = cur;
+    pick.addEventListener('change', (e) => {
+      e.stopPropagation();
+      if (pick.value !== 'custom') { apply(pick.value); return; }
+      const box = el('input', 'size-num');
+      box.type = 'number'; box.min = 16; box.max = 8192; box.step = 1; box.value = cur; box.setAttribute('aria-label', label);
+      box.addEventListener('change', (ev) => { ev.stopPropagation(); apply(box.value); });
+      pick.replaceWith(box); box.focus(); box.select();
     });
-    return box;
+    return pick;
   };
-  if (!document.getElementById('canopy-sizes')) {
-    const list = el('datalist'); list.id = 'canopy-sizes';
-    for (const s of SIZES) { const op = el('option'); op.value = s; list.append(op); }
-    document.body.append(list);
-  }
   const link = el('button', 'mini link', o.linked ? '🔗' : '⛓');
   link.title = o.linked ? 'Width and height are linked: press to set them apart' : 'Press to link width and height';
   link.setAttribute('aria-pressed', !!o.linked);
@@ -112,10 +120,11 @@ export function exportFields(o, { meshAo = false, only = null } = {}) {
   size.append(el('label', '', 'Size'), pickSize('width'), el('span', '', '×'), pickSize('height'), link);
   if (Math.max(...sizeOf(o)) > 4096) size.append(el('p', 'hint', '8K maps need a lot of memory; save your work first.'));
   const exp = fold('Export', [name, size, selectField('Format', o.format, [['png', 'PNG'], ['jpg', 'JPG'], ['webp', 'WebP']], set('format'))]);
-  // Each map's own settings, under its arrow: the file ending, dilation, and what only that map has.
+  // Each map's own settings, under its arrow: the file ending, dilation (every map but opacity, which is the
+  // coverage itself), and what only that map has.
   const common = (k) => [
     textField('Suffix', o.suffix[k], (v) => { o.suffix[k] = v || EXPORT_DEFAULTS.suffix[k]; }),
-    checkField('Dilate', o.dil[k], (v) => { o.dil[k] = v; }),
+    ...(k === 'opacity' ? [] : [checkField('Dilate', o.dil[k] !== false, (v) => { o.dil[k] = v; })]),
   ];
   const extras = {
     color: [checkField('Add opacity in alpha', o.opacityInColor !== false, set('opacityInColor')),
@@ -159,10 +168,10 @@ export function finishMaps(maps, o) {
     else for (let i = 0; i < S * H; i++) m.data[i * 4 + 3] = cover[i];
     out[k] = m;
   }
-  // Opacity is the coverage itself, never bled unless asked.
+  // Opacity is the coverage itself, never bled.
   const op = { width: S, height: H, data: new Uint8ClampedArray(S * H * 4) };
   for (let i = 0; i < S * H; i++) { op.data[i * 4] = op.data[i * 4 + 1] = op.data[i * 4 + 2] = cover[i]; op.data[i * 4 + 3] = 255; }
-  out.opacity = o.dil.opacity ? dilate(op, 128) : op;
+  out.opacity = op;
   return out;
 }
 
@@ -201,8 +210,16 @@ export function toCanvas(img) {
 const blobOf = (img, o) => new Promise((resolve) => toCanvas(img).toBlob(resolve, MIME[o.format], o.quality));
 const dataUrl = (blob) => new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(blob); });
 
-// Asks for a folder where the browser can (Chrome, Edge and the PC app); otherwise each file downloads.
-async function saveFiles(named) {
+// Writes files where the person picks: a folder where the browser can (Chrome, Edge and the PC app), the tablet's
+// Documents/Canopy/textures folder, else downloads (one zip when there are several and zipName is given).
+// named: [{ file, blob }]. Returns where they went, or false when the picker was closed.
+// folder: on the PC app, an absolute path the files go into straight away.
+export async function saveFiles(named, { zipName = null, folder = null } = {}) {
+  if (folder && window.canopyApp?.writeTextures) {
+    const files = [];
+    for (const f of named) files.push({ name: f.file, data: new Uint8Array(await f.blob.arrayBuffer()) });
+    return window.canopyApp.writeTextures(folder, files);
+  }
   if (window.showDirectoryPicker) {
     let dir = null;
     try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'canopy-textures' }); } catch (e) { if (e.name === 'AbortError') return false; }
@@ -216,23 +233,37 @@ async function saveFiles(named) {
       return dir.name;
     }
   }
-  for (const f of named) {
+  const F = window.Capacitor?.isNativePlatform?.() && window.Capacitor.Plugins?.Filesystem;
+  if (F) {
+    for (const f of named) {
+      const data = (await dataUrl(f.blob)).split(',')[1];
+      await F.writeFile({ path: `Canopy/textures/${f.file}`, data, directory: 'DOCUMENTS', recursive: true });
+    }
+    return 'Documents/Canopy/textures';
+  }
+  const get = (name, blob) => {
     const a = el('a');
-    a.href = URL.createObjectURL(f.blob); a.download = f.file;
+    a.href = URL.createObjectURL(blob); a.download = name;
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  }
+  };
+  if (zipName && named.length > 1) {
+    const files = [];
+    for (const f of named) files.push({ name: f.file, data: new Uint8Array(await f.blob.arrayBuffer()) });
+    get(zipName, new Blob([zipStore(files)], { type: 'application/zip' }));
+  } else for (const f of named) get(f.file, f.blob);
   return 'Downloads';
 }
 
-// Saves the files, then adds a material that uses them (kept inside the plant file) and returns it.
-export async function saveMaps(maps, o, toast) {
+const SLOTS = ['texture', 'opacityMap', 'normalMap', 'roughMap', 'aoMap', 'sssMap'];
+// Makes the files and keeps them inside the plant file (no file is written; Export textures writes them), then adds
+// a material that uses them, or puts them on `into` (packing again), and returns it.
+export async function saveMaps(maps, o, toast, { findCutouts = true, into = null } = {}) {
   const files = planFiles(finishMaps(maps, o), o);
   const named = [];
   for (const f of files) named.push({ ...f, file: `${o.name}_${f.suffix}.${o.format}`, blob: await blobOf(f.img, o) });
-  const where = await saveFiles(named);
-  if (where === false) { toast('Not saved.'); return null; }
-  const m = newMaterial(o.name, { color: '#ffffff', roughColor: '#ffffff', aoColor: '#ffffff' });
+  const m = into || newMaterial(o.name, { color: '#ffffff', roughColor: '#ffffff', aoColor: '#ffffff' });
+  if (into) for (const slot of SLOTS) if (slot !== 'texture') m[slot] = null;
   for (const f of named) {
     const id = `img:${o.name.replace(/\s+/g, '')}${f.suffix}${Date.now().toString(36)}`;
     doc.assets[id] = { name: f.file, url: await dataUrl(f.blob) };
@@ -242,15 +273,18 @@ export async function saveMaps(maps, o, toast) {
       if (slot === 'sssMap') m.sssColor = '#ffffff';
     }
   }
-  // The cutouts of the new atlas, found from its opacity.
-  const color = named.find((f) => f.key === 'color').img;
-  const op = named.find((f) => f.key === 'opacity')?.img;
-  const withAlpha = { width: color.width, height: color.height, data: new Uint8ClampedArray(color.data) };
-  if (op) for (let i = 0; i < color.width * color.height; i++) withAlpha.data[i * 4 + 3] = op.data[i * 4];
-  m.cutouts = cutoutsFromImage(withAlpha, { threshold: 0.5, padding: 2, points: 32 });
-  (doc.graph.materials ||= []).push(m);
+  // The cutouts of the new atlas, found from its opacity (the packer brings its own pieces instead).
+  m.cutouts = [];
+  if (findCutouts) {
+    const color = named.find((f) => f.key === 'color').img;
+    const op = named.find((f) => f.key === 'opacity')?.img;
+    const withAlpha = { width: color.width, height: color.height, data: new Uint8ClampedArray(color.data) };
+    if (op) for (let i = 0; i < color.width * color.height; i++) withAlpha.data[i * 4 + 3] = op.data[i * 4];
+    try { m.cutouts = cutoutsFromImage(withAlpha, { threshold: 0.5, padding: 2, points: 32 }); } catch (e) { console.warn('No cutouts found on the new maps', e); }
+  }
+  if (!into) (doc.graph.materials ||= []).push(m);
   changed({ layout: true });
   commit();
-  toast(`Saved ${named.length} file${named.length > 1 ? 's' : ''} to ${where}, and added the material "${m.name}".`, 6000);
+  toast(`${into ? 'Updated' : 'Added'} the material "${m.name}"; its ${named.length} texture${named.length > 1 ? 's are' : ' is'} kept in the plant file. Export → Export textures writes them out.`, 6000);
   return m;
 }

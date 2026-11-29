@@ -1,6 +1,6 @@
 // One pointer router for the single view. What the pointer is over decides what scroll and right-drag move:
 // the tree when over the tree, the graph everywhere else. Middle-drag always orbits the 3D view.
-import { doc, commit, changed, select, connect, removeLink, setRowValue, nodeById, emit, removeNodes, duplicate, undo, redo, groupSelected, regenerate, selected, mergeNodes } from './doc.js';
+import { doc, commit, changed, select, connect, removeLink, setRowValue, nodeById, emit, removeNodes, duplicate, undo, redo, groupSelected, ungroupSelected, regenerate, selected, mergeNodes } from './doc.js';
 import { describeHit, rowBox } from './graphview.js';
 import { lockDrag, unlockDrag, dragStart, dragStep } from './fields.js';
 
@@ -70,11 +70,35 @@ export function attachInput(stage, graph, view, ui) {
     // The Transform tool's gizmo takes a press that lands on one of its handles.
     if (e.button === 0 && ui.gizmo?.pointer('down', p, 0)) { state.gesture = { kind: 'gizmo' }; return; }
     if (state.draw && e.button === 0) { startStroke(p); return; }
-    if (e.button === 1) { state.gesture = { kind: 'orbit', last: p }; e.preventDefault(); return; }
-    if (e.button === 2) { state.gesture = { kind: 'pan', zone: e.shiftKey ? 'graph' : zoneAt(p), last: p, start: p, moved: false }; return; }
+    const nav = navGesture(e, p);
+    if (nav) { state.gesture = nav; if (e.button === 1) e.preventDefault(); return; }
     if (e.button !== 0) return;
     startLeft(p, e, finger);
   });
+
+  // Orbit, pan and zoom by the mouse, in the style picked in Settings → Shortcuts → Mouse navigation.
+  function navGesture(e, p) {
+    const b = e.button; const alt = e.altKey; const ctrl = e.ctrlKey || e.metaKey; const sh = e.shiftKey;
+    const orbit = { kind: 'orbit', last: p };
+    // Only a right-click that doesn't move opens the add menu; pans from other buttons never do.
+    const pan = (zone = zoneAt(p)) => ({ kind: 'pan', zone, last: p, start: p, moved: false, noMenu: b !== 2 });
+    const zoom = { kind: 'zoom', zone: zoneAt(p), at: p, last: p };
+    switch (ui.navMap?.()) {
+      case 'blender':
+        if (b === 1) return sh ? pan() : ctrl ? zoom : zoneAt(p) === 'graph' ? pan('graph') : orbit;
+        break;
+      case 'maya':
+        if (alt) return b === 0 ? orbit : b === 1 ? pan() : b === 2 ? zoom : null;
+        break;
+      case 'max':
+        if (b === 1) return ctrl && alt ? zoom : alt ? orbit : pan();
+        break;
+      default:
+    }
+    if (b === 1) return orbit;
+    if (b === 2) return pan(sh ? 'graph' : zoneAt(p));
+    return null;
+  }
 
   function startLeft(p, e, finger) {
     const hit = graph.hit(p.x, p.y);
@@ -295,6 +319,14 @@ export function attachInput(stage, graph, view, ui) {
     switch (g.kind) {
       case 'gizmo': ui.gizmo.pointer('move', p); break;
       case 'orbit': lock(); view.orbitBy(p.x - g.last.x, p.y - g.last.y); g.last = p; break;
+      case 'zoom': {
+        // Up or right zooms in, down or left out, about where the drag started.
+        lock();
+        const f = Math.exp(((p.y - g.last.y) - (p.x - g.last.x)) * 0.005);
+        if (g.zone === 'tree') view.zoomAt(g.at.x, g.at.y, f); else graph.zoomAt(g.at.x, g.at.y, 1 / f);
+        g.last = p; showZone(g.zone);
+        break;
+      }
       case 'orbit-or-tap':
         if (Math.hypot(p.x - g.start.x, p.y - g.start.y) > TAP_MOVE) g.moved = true;
         if (g.moved) view.orbitBy(p.x - g.last.x, p.y - g.last.y);
@@ -435,7 +467,7 @@ export function attachInput(stage, graph, view, ui) {
       case 'pan':
         if (!g.moved) {
           if (g.tapClears) select([]);
-          else if (g.zone === 'graph') pressMenu(p, graph.hit(p.x, p.y));
+          else if (g.zone === 'graph' && !g.noMenu) pressMenu(p, graph.hit(p.x, p.y));
         }
         break;
       case 'move':
@@ -517,6 +549,7 @@ export function attachInput(stage, graph, view, ui) {
       undo, redo,
       save: () => ui.save(),
       group: groupSelected,
+      ungroup: ungroupSelected,
       selectAll: () => { select(doc.graph.nodes.map((n) => n.id)); graph.invalidate(); },
       duplicate: () => { const ids = duplicate([...doc.sel]); select(ids); changed({ layout: true }); commit(); },
       copy, paste,

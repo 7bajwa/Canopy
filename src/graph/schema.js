@@ -203,6 +203,8 @@ export function socketsOf(node) {
 // A parameter with `when` only shows while it applies: a switch being on, a ground patch's file row
 // following its shape, or an object naming the values other settings must have.
 export function shown(p, params) {
+  // A retired value shows only while a file still uses it, so older plants keep their look and can set it to 0.
+  if (p.legacy && !+params[p.k]) return false;
   const w = p.when;
   if (!w) return true;
   if (typeof w === 'string') return w === 'imported' ? params.shape === 'imported' : !!params[w];
