@@ -1074,6 +1074,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) saveN
 async function openGraph(g, name, assets) {
   if (assets) doc.assets = assets;
   await ensureCutouts(g);
+  // Every plant opens at the startup angle and graph placement, then is framed.
+  view.resetView(); graph.resetView();
   view.fitNext = true;
   loadGraph(g, name);
   // Cards baked for the plant before are not this one's.

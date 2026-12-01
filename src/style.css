@@ -510,15 +510,21 @@ body[data-bar=left] .tools .sep, body[data-bar=right] .tools .sep { width: auto;
 .colorpop canvas { width: 196px; border-radius: 5px; cursor: crosshair; touch-action: none; display: block; }
 .colorpop .cp-sv { height: 132px; }
 .colorpop .cp-hue { height: 12px; }
-.cp-head { display: flex; align-items: center; gap: 6px; }
-.cp-swatch { width: 26px; height: 22px; border-radius: 4px; border: 1px solid var(--line); flex: none; }
+.cp-head { display: flex; align-items: center; gap: 4px; }
+.cp-swatch { width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--line); flex: none; }
+.cp-mode { flex: 1; min-width: 0; padding: 2px 0; font-size: calc(10px * var(--text)); }
 .cp-icon { width: 24px; height: 22px; min-height: 22px; padding: 2px; display: grid; place-items: center; flex: none; }
 .cp-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-/* The eyedropper and hex box, then RGB and HSV each splitting the hex box's width in three. */
-.cp-fields { display: grid; grid-template-columns: 24px repeat(3, minmax(0, 1fr)); gap: 4px; }
-.cp-fields .cp-icon { width: auto; height: auto; }
-.cp-fields .cp-hex { grid-column: 2 / -1; }
-.cp-fields > .cp-field:nth-child(3n) { grid-column-start: 2; }
+/* One row: three boxes for RGB or HSV, or the hex box across the same width. */
+.cp-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.cp-fields .cp-hex { grid-column: 1 / -1; }
+/* Three rows of leaf and bark swatches, a gap, then the recent colors; big enough for a finger. */
+.cp-shelf { display: flex; flex-direction: column; gap: 2px; }
+.cp-shelf[hidden] { display: none; }
+.cp-row { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 2px; }
+.cp-recent { margin-top: 6px; min-height: 20px; }
+.cp-chip { height: 20px; min-width: 20px; padding: 0; border: 1px solid var(--line); border-radius: 3px; cursor: pointer; }
+.cp-chip:hover { border-color: #fff; }
 .cp-field { display: flex; align-items: center; min-width: 0; }
 .cp-shield { position: fixed; inset: 0; z-index: 70; cursor: crosshair; touch-action: none; }
 .cp-shield-hint { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-radius: 6px; background: rgba(0, 0, 0, .82); color: #fff; font-size: calc(12px * var(--text)); white-space: nowrap; }
@@ -739,3 +745,11 @@ body.zen #bar, body.zen #status, body.zen .nav, body.zen #dials, body.zen #gizmo
 #painter .pt-props { margin-top: 4px; }
 @media (max-width: 900px) { #painter .pt-side { width: 220px; } }
 /* ===== end Painter ===== */
+
+/* ===== Snap steps pop-up (right-click or long-press a snap button) ===== */
+.snap-pop { position: fixed; z-index: 50; display: grid; gap: 4px; padding: 6px; background: #1d251a; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+.snap-pop-row { display: flex; align-items: center; gap: 4px; }
+.snap-pop-label { width: 42px; color: var(--muted); font-size: calc(11px * var(--text)); }
+.snap-pop-row .mini { min-width: 38px; }
+.snap-pop-row input { width: 64px; height: 24px; background: rgba(0, 0, 0, .4); border: 1px solid var(--line); border-radius: var(--r); padding: 0 4px; }
+/* ===== end Snap steps ===== */

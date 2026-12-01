@@ -409,6 +409,9 @@ export class Viewport {
 
   frameAll(instant) { this.frameBox(this.box, instant); }
 
+  // The startup camera: angle, distance and aim; the plant is framed from this angle once it is built.
+  resetView() { this.anim = null; this.orbit.yaw = 0.6; this.orbit.pitch = 0.12; this.orbit.dist = 1500; this.orbit.target.set(0, 300, 0); this.moved(); }
+
   stepAnim(now) {
     const a = this.anim;
     const t = Math.min(1, (now - a.t0) / 320);
@@ -958,6 +961,14 @@ export class Viewport {
 
   isOverTree(x, y) { this.updateMask(); return !!this.cellAt(this.zone, x, y); }
   isOnTree(x, y) { this.updateMask(); return !!this.cellAt(this.exact, x, y); }
+  // Inside the soft oval around the plant (where the graph fades behind it), so the tree can be turned from near it too.
+  isNearTree(x, y) {
+    const b = this.plantScreen();
+    if (!b || !Number.isFinite(b.x0)) return false;
+    const rx = Math.max(60, ((b.x1 - b.x0) / 2) * 1.3); const ry = Math.max(60, ((b.y1 - b.y0) / 2) * 1.2);
+    const dx = (x - (b.x0 + b.x1) / 2) / rx; const dy = (y - (b.y0 + b.y1) / 2) / ry;
+    return dx * dx + dy * dy <= 1;
+  }
 
   // Nearest line under the pointer, so clicking a branch selects the node that made it.
   pick(x, y, onlyOwner = null, tol = 14) {

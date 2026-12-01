@@ -161,6 +161,9 @@ export class GraphView {
   }
 
   // Frames nodes inside a region of the canvas; region lets the tree keep its part of the screen.
+  // The startup pan and zoom, for a graph with nothing to frame yet.
+  resetView() { this.anim = null; this.pan = { x: 300, y: 120 }; this.z = 0.7; this.invalidate(); }
+
   frameNodes(nodes, region = null, instant = false, maxZoom = 1.3, minZoom = 0.08) {
     if (!nodes.length) return;
     let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;

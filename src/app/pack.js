@@ -13,10 +13,10 @@ import { sproutFromPixels } from './sprout.js';
 import { EXPORT_DEFAULTS, SIZES, exportFields, saveMaps, fold, sizeOf, withDefaults } from './texout.js';
 import { rotateUv } from '../engine/tube.js';
 import { meshKinds } from '../engine/expand.js';
-import { snapBar, snapOn, snapTo, TURN_STEP, SCALE_STEP } from './snap.js';
+import { snapBar, snapOn, snapTo, snapStep } from './snap.js';
 
-// Piece middles snap to 32 steps across the sheet's height.
-const PACK_STEP = 1 / 32;
+// Piece middles snap to steps of the sheet's height; the move step counts grid cells, 8 to the height.
+const packStep = () => snapStep('pack', 'move') / 8;
 
 const inPoly = (poly, x, y) => {
   let inside = false;
@@ -224,7 +224,7 @@ export class TexturePacker {
       root.querySelector('[data-pack]').before(b);
     }
     root.querySelector('[data-pack]').addEventListener('click', () => this.packAndSave());
-    root.querySelector('[data-pack]').before(snapBar('pack', ['move', 'turn', 'scale']));
+    root.querySelector('[data-pack]').before(snapBar('pack', ['move', 'turn', 'scale'], () => this.draw()));
     // Drag the window by its top bar (not its controls); the place is kept for the session.
     const card = root.querySelector('.pack-card'); const top = root.querySelector('.pack-top');
     let grab = null; let at = [0, 0];
@@ -670,8 +670,8 @@ export class TexturePacker {
     } else if (d.ring) {
       const it = d.ring;
       const turn = Math.atan2(u[1] - it.cy, u[0] - it.cx) - d.a0; const f = Math.hypot(u[0] - it.cx, u[1] - it.cy) / Math.max(d.d0, 1e-6);
-      const rot = snapOn('pack', 'turn', e) ? snapTo(d.was[d.group.indexOf(it)][0] + turn, TURN_STEP) - d.was[d.group.indexOf(it)][0] : turn;
-      const sc = snapOn('pack', 'scale', e) ? Math.max(SCALE_STEP, snapTo(f, SCALE_STEP)) : f;
+      const rot = snapOn('pack', 'turn', e) ? snapTo(d.was[d.group.indexOf(it)][0] + turn, snapStep('pack', 'turn')) - d.was[d.group.indexOf(it)][0] : turn;
+      const ss = snapStep('pack', 'scale'); const sc = snapOn('pack', 'scale', e) ? Math.max(ss, snapTo(f, ss)) : f;
       // The group turns and scales about the dragged piece's middle.
       const c = Math.cos(rot); const sn = Math.sin(rot);
       d.group.forEach((x, i) => {
@@ -683,7 +683,7 @@ export class TexturePacker {
         if (x !== it && !x.lockPos) { x.cx = it.cx + (lockedR ? dx : dx * c - dy * sn); x.cy = it.cy + (lockedR ? dy : dx * sn + dy * c); }
       });
     } else if (d.items?.length) {
-      const by = (v) => (snapOn('pack', 'move', e) ? snapTo(v, PACK_STEP) : v);
+      const by = (v) => (snapOn('pack', 'move', e) ? snapTo(v, packStep()) : v);
       const lead = d.c0[0];
       const dx = by(lead[0] + u[0] - d.u[0]) - lead[0]; const dy = by(lead[1] + u[1] - d.u[1]) - lead[1];
       d.items.forEach((x, i) => { x.cx = d.c0[i][0] + dx; x.cy = d.c0[i][1] + dy; });
@@ -722,8 +722,11 @@ export class TexturePacker {
     c.fillStyle = 'rgba(255,255,255,.04)'; c.fillRect(0, 0, a, 1);
     c.strokeStyle = 'rgba(255,255,255,.08)'; c.lineWidth = px;
     c.beginPath();
-    for (let i = 1; i < 8 * a; i++) { c.moveTo(i / 8, 0); c.lineTo(i / 8, 1); }
-    for (let i = 1; i < 8; i++) { c.moveTo(0, i / 8); c.lineTo(a, i / 8); }
+    // With move snapping on the grid shows the snap step, doubled while its lines would sit closer than 6 px.
+    let g = 1 / 8;
+    if (snapOn('pack', 'move')) { g = packStep(); while (g * view.k < 6) g *= 2; }
+    for (let x = g; x < a - 1e-9; x += g) { c.moveTo(x, 0); c.lineTo(x, 1); }
+    for (let y = g; y < 1 - 1e-9; y += g) { c.moveTo(0, y); c.lineTo(a, y); }
     c.stroke();
     c.strokeStyle = 'rgba(255,255,255,.45)'; c.strokeRect(0, 0, a, 1);
     this.state.items.forEach((it, i) => {

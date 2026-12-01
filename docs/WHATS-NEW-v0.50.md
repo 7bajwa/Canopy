@@ -148,7 +148,10 @@ Tick each item when it works on the PC and the tablet.
 
 - [ ] The UV editor shows the node's material under the UVs (with its map settings, repeating past 0..1), with a material dropdown to change it, a map choice and a Show texture toggle.
 - [ ] Navigation panels have a grab handle at both ends, stay inside the view, and can no longer hide under the XYZ gizmo or toolbar. The 3D navigation panel lines up under the gizmo and the light, wind, scale and LOD buttons.
-- [ ] Colour picker: Hex, RGB and HSV boxes all shown at once, aligned; an eyedropper next to Hex picks a colour from anywhere on screen (on tablets, tap the colour).
+- [ ] Colour picker: an eyedropper next to the colour box picks a colour from anywhere on screen (on tablets, tap the colour); RGB, HSV and Hex buttons show those boxes; then random colour and **Swatches**, which opens rows of greens, leaf colours through the seasons, bark browns and your recent colours. The system colour picker is gone.
+- [ ] Dragging near the plant (inside the soft oval around it) turns the tree, not only on it; graph nodes and wires there still take the click.
+- [ ] Every plant you open or start opens at the startup view angle and graph placement.
+- [ ] Snap steps: right-click (or hold) a snap button for Move, Angle and Scale steps, with presets and a field. The Move step sets the grid shown in the cutout editor, Texture Pack and UV editor.
 
 ## Stats
 

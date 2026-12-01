@@ -20,7 +20,8 @@ export function attachInput(stage, graph, view, ui) {
     if (state.layout === 'tree') return 'tree';
     if (state.layout === 'graph') return 'graph';
     if (state.layout === 'split') return inRect(view.rect, p) ? 'tree' : 'graph';
-    return view.isOverTree(p.x, p.y) ? 'tree' : 'graph';
+    // Near the plant counts as the tree too, unless a node, socket or wire of the graph is right there.
+    return view.isOverTree(p.x, p.y) || (view.isNearTree(p.x, p.y) && !graph.hit(p.x, p.y)) ? 'tree' : 'graph';
   }
 
   let shownZone = null;
@@ -108,7 +109,7 @@ export function attachInput(stage, graph, view, ui) {
       return;
     }
     const showGraph = state.layout !== 'tree' && (state.layout !== 'split' || !inRect(view.rect, p));
-    let onTree = state.layout !== 'graph' && !e.shiftKey && (state.layout === 'tree' || state.layout === 'split' ? inRect(view.rect, p) : view.isOnTree(p.x, p.y));
+    let onTree = state.layout !== 'graph' && !e.shiftKey && (state.layout === 'tree' || state.layout === 'split' ? inRect(view.rect, p) : view.isOnTree(p.x, p.y) || (!hit && view.isNearTree(p.x, p.y)));
     if (state.layout === 'overlay' && state.focus !== 'auto') onTree = state.focus === 'tree';
     // The tree is in front: an opaque tree pixel takes the click. Shift reaches through it to the graph.
     if (onTree || !showGraph) {
@@ -424,7 +425,7 @@ export function attachInput(stage, graph, view, ui) {
       showZone(e.shiftKey ? 'graph' : zoneAt(m));
       // No graph tooltips while the opaque tree is in the way, since a click there picks the tree.
       const blocked = state.layout === 'tree' || (state.layout === 'overlay' && state.focus === 'tree') || (state.layout === 'split' && inRect(view.rect, m))
-        || (state.layout === 'overlay' && !e.shiftKey && view.isOnTree(m.x, m.y));
+        || (state.layout === 'overlay' && !e.shiftKey && (view.isOnTree(m.x, m.y) || (view.isNearTree(m.x, m.y) && !graph.hit(m.x, m.y))));
       const hit = blocked ? null : graph.hit(m.x, m.y);
       ui.hoverTip(hit ? describeHit(hit) : null, m);
       // Hover to open (Settings, Navigation): resting on a node's tab opens it.

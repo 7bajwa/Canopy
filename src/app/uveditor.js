@@ -7,14 +7,12 @@ import { floatPanel } from './floatpanel.js';
 import { textureSource, slotPixels } from './textures.js';
 import { meshKinds } from '../engine/expand.js';
 import { tubeUv, tubeMatKey, remapTubeUv } from './pack.js';
-import { snapBar, snapOn, snapTo, TURN_STEP, SCALE_STEP } from './snap.js';
+import { snapBar, snapOn, snapTo, snapStep } from './snap.js';
 import { uvTris, boxMap, mapChoices, slotAdj } from './uvwire.js';
 import { defaultParams } from '../graph/schema.js';
 
 const FIELDS = [['tileU', 'Tile U'], ['tileV', 'Tile V'], ['offsetU', 'Offset U'], ['offsetV', 'Offset V'], ['uvAngle', 'Angle', '°']];
 const sub = (p, q) => [p[0] - q[0], p[1] - q[1]];
-// Moves snap to sixteenths of a tile.
-const UV_STEP = 1 / 16;
 // Without a picture the UVs sit on a plain checker.
 let checkerPic = null;
 function checker() {
@@ -109,7 +107,9 @@ export function makeUvEditor({ editCutouts }) {
       }
     };
     c.lineWidth = 1;
-    const fine = view.k >= 240 ? 1 / 8 : view.k >= 100 ? 1 / 4 : 0;
+    // With move snapping on the fine lines show the snap step (in tiles), doubled while closer than 6 px.
+    let fine = view.k >= 240 ? 1 / 8 : view.k >= 100 ? 1 / 4 : 0;
+    if (boxed() && snapOn('uv', 'move')) { fine = snapStep('uv', 'move'); while (fine * view.k < 6) fine *= 2; }
     if (fine && (hi[0] - lo[0]) / fine < 400) lines(fine, 'rgba(255,255,255,.14)', 'rgba(255,255,255,.05)');
     if (hi[0] - lo[0] < 400) lines(1, 'rgba(255,255,255,.3)', 'rgba(255,255,255,.14)');
     // The built UVs; box edits made since that build move them with the box until the rebuild lands.
@@ -205,7 +205,7 @@ export function makeUvEditor({ editCutouts }) {
     fitBtn.addEventListener('click', () => { fit(); draw(); });
     cutBtn = el('button', 'mini', 'Edit cutouts…'); cutBtn.title = 'Shape the cutout meshes of this material';
     cutBtn.addEventListener('click', () => mat && editCutouts(mat));
-    snaps = snapBar('uv', ['move', 'turn', 'scale']);
+    snaps = snapBar('uv', ['move', 'turn', 'scale'], () => draw());
     const resetBtn = el('button', 'mini', 'Reset'); resetBtn.title = 'Put Tile, Offset and Angle back to their defaults';
     resetBtn.addEventListener('click', () => {
       if (!node || !boxed()) return;
@@ -264,18 +264,18 @@ export function makeUvEditor({ editCutouts }) {
         drag.pinch = now; draw(); return;
       }
       if (drag.pan) { view.x += s[0] - drag.pan[0]; view.y += s[1] - drag.pan[1]; drag.pan = s; draw(); return; }
-      const by = (v) => (snapOn('uv', 'move', e) ? snapTo(v, UV_STEP) : v);
+      const by = (v) => (snapOn('uv', 'move', e) ? snapTo(v, snapStep('uv', 'move')) : v);
       if (drag.move) apply(shiftUv(P, [by(u[0] - drag.u0[0]), by(u[1] - drag.u0[1])]));
       else if (drag.turn) {
         // Turned about the box's middle, so it spins in place.
-        const a = Math.atan2(...sub(u, drag.m).reverse()) - drag.a0; const da = snapOn('uv', 'turn', e) ? snapTo(a, TURN_STEP) : a; const cs = Math.cos(da); const sn = Math.sin(da); const { m } = drag;
+        const a = Math.atan2(...sub(u, drag.m).reverse()) - drag.a0; const da = snapOn('uv', 'turn', e) ? snapTo(a, snapStep('uv', 'turn')) : a; const cs = Math.cos(da); const sn = Math.sin(da); const { m } = drag;
         apply(remapTubeUv(P, ([x, y]) => [m[0] + (x - m[0]) * cs - (y - m[1]) * sn, m[1] + (x - m[0]) * sn + (y - m[1]) * cs], wrap()));
       } else {
         // The far corner follows the pointer along the box's own U and V; the first corner stays put.
         const { q } = drag; const eA = sub(q[1], q[0]); const eB = sub(q[3], q[0]); const p = sub(u, q[0]);
         const det = eA[0] * eB[1] - eA[1] * eB[0] || 1;
         const lim = (x) => (Math.abs(x) < 0.01 ? Math.sign(x || 1) * 0.01 : x);
-        const sn = (x) => (snapOn('uv', 'scale', e) ? snapTo(x, SCALE_STEP) : x);
+        const sn = (x) => (snapOn('uv', 'scale', e) ? snapTo(x, snapStep('uv', 'scale')) : x);
         const sa = lim(sn((p[0] * eB[1] - p[1] * eB[0]) / det)); const sb = lim(sn((eA[0] * p[1] - eA[1] * p[0]) / det));
         apply(remapTubeUv(P, ([x, y]) => {
           const d = sub([x, y], q[0]); const a = (d[0] * eB[1] - d[1] * eB[0]) / det; const b = (eA[0] * d[1] - eA[1] * d[0]) / det;

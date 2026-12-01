@@ -1,6 +1,7 @@
 // The color popup: opens right beside the color box that was clicked, styled like the nodes. A saturation and
-// brightness square, a hue strip, an eyedropper and the values in Hex, RGB and HSV; every number drags sideways to
-// change (Shift is finer) and takes typing on a click. It stands in for the browser's own picker on every color box.
+// brightness square, a hue strip, an eyedropper, the values in RGB, HSV or Hex (one at a time) and a shelf of leaf and
+// bark swatches with the recent colors; every number drags sideways to change (Shift is finer) and takes typing on a
+// click. It stands in for the browser's own picker on every color box.
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 import { lockDrag, unlockDrag, dragStart, dragStep } from './fields.js';
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -19,6 +20,25 @@ export function hsvToRgb(h, s, v) {
   return [f(5) * 255, f(3) * 255, f(1) * 255];
 }
 
+// Ready-made colors for trees, a row each: greens, leaves through the seasons, bark.
+export const SWATCHES = [
+  [['Young yellow-green', '#b5d334'], ['Fresh green', '#7cb82f'], ['Grass green', '#4f9a2a'], ['Leaf green', '#3a7d24'], ['Olive', '#6b7a2c'], ['Sage', '#8a9a6b'], ['Blue-green', '#2f7d5c'], ['Pine', '#24563a'], ['Deep dark green', '#163a20']],
+  [['Spring light green', '#a8d86a'], ['Summer green', '#3f8a2e'], ['Late summer olive', '#7d8c2a'], ['Autumn yellow', '#e3b72c'], ['Autumn orange', '#e07a1f'], ['Autumn red', '#c4321e'], ['Crimson', '#8e1a2a'], ['Purple', '#5e2a4e'], ['Dead leaf brown', '#8a5a2e']],
+  [['Birch grey-brown', '#b8ada0'], ['Beige', '#c9b28c'], ['Pale bark', '#a39276'], ['Mid brown', '#7a5a3c'], ['Reddish brown', '#7e4430'], ['Dark brown', '#4a3322'], ['Near-black bark', '#2a221c'], ['Grey bark', '#6f6a62'], ['Mossy bark', '#5a5a3a']],
+];
+// The newest color first, each color in it once (any case), at most cap of them; anything not a #rrggbb is ignored.
+export const addRecent = (list, c, cap = 9) => {
+  const k = String(c).toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(k) ? [k, ...list.filter((x) => x !== k)].slice(0, cap) : list;
+};
+// Which values show, whether the swatches are open and the recent colors, kept between popups and visits.
+const PREF_KEY = 'canopy-colorpop';
+const loadPrefs = () => {
+  const def = { mode: 'rgb', shelf: false, recent: [] };
+  try { const p = { ...def, ...JSON.parse(localStorage.getItem(PREF_KEY)) }; return Array.isArray(p.recent) ? p : def; } catch { return def; }
+};
+const savePrefs = (p) => { try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch { /* private mode */ } };
+
 let current = null;
 export const closeColor = () => { current?.close(); };
 
@@ -26,6 +46,7 @@ export const closeColor = () => { current?.close(); };
 export function openColor(anchor, value, { onInput, onChange } = {}) {
   closeColor();
   let [h, s, v] = rgbToHsv(...hexToRgb(value));
+  const prefs = loadPrefs();
   const pop = el('div', 'colorpop');
   pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Color');
   const sv = el('canvas', 'cp-sv'); const hue = el('canvas', 'cp-hue');
@@ -38,22 +59,14 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
     b.innerHTML = `<svg viewBox="0 0 24 24">${svg}</svg>`; b.addEventListener('click', fn);
     return b;
   };
+  const press = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); };
   const dice = iconBtn('Random color', '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2"/><circle cx="15" cy="15" r="1.2"/><circle cx="15" cy="9" r="1.2"/><circle cx="9" cy="15" r="1.2"/>', () => {
     h = Math.random() * 360; s = 0.45 + Math.random() * 0.3; v = 0.75 + Math.random() * 0.2; changedNow(false);
   });
-  // The system color picker, for people who prefer it; the hidden input is never clicked, so takeOverColorInputs leaves it alone.
-  const sys = el('input'); sys.type = 'color'; sys.hidden = true;
-  sys.addEventListener('input', () => { [h, s, v] = rgbToHsv(...hexToRgb(sys.value)); changedNow(true); });
-  sys.addEventListener('change', () => { [h, s, v] = rgbToHsv(...hexToRgb(sys.value)); changedNow(false); });
-  const picker = iconBtn('System color picker', '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-1.8 0-1.2-1-1.6-1-2.7 0-.9.8-1.5 1.7-1.5H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7" r="1"/>', () => {
-    sys.value = hex();
-    try { sys.showPicker(); } catch { picker.hidden = true; }
-  });
-  picker.hidden = typeof sys.showPicker !== 'function';
   // Pick a color from anywhere: the browser's eyedropper where there is one (desktop Chrome, Electron), otherwise
   // a tap on any canvas or picture in the app (Android has no eyedropper).
   let picking = null;
-  const took = (c) => { if (c) { [h, s, v] = rgbToHsv(...hexToRgb(c)); changedNow(false); } };
+  const took = (c) => { if (c) { [h, s, v] = rgbToHsv(...hexToRgb(c)); changedNow(false); remember(); } };
   const pickByTap = () => {
     const shield = el('div', 'cp-shield');
     const hint = el('div', 'cp-shield-hint', 'Tap a color anywhere to pick it ');
@@ -78,8 +91,34 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
     try { took((await new Wn.EyeDropper().open()).sRGBHex); } catch { /* cancelled */ }
     picking = null;
   });
-  head.append(swatch, dice, picker, sys);
-  pop.append(sv, hue, head, fields);
+  const MODES = [['rgb', 'RGB'], ['hsv', 'HSV'], ['hex', 'Hex']];
+  const modes = MODES.map(([m, t]) => {
+    const b = el('button', 'mini cp-mode', t); b.type = 'button'; b.title = `Show the ${t} values`;
+    b.addEventListener('click', () => { prefs.mode = m; savePrefs(prefs); showFields(); });
+    return b;
+  });
+  const shelfBtn = iconBtn('Swatches', '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>', () => {
+    prefs.shelf = !prefs.shelf; savePrefs(prefs); showShelf(); place();
+  });
+  // The leaf and bark rows, then after a gap the recent colors.
+  const shelf = el('div', 'cp-shelf'); const recentRow = el('div', 'cp-row cp-recent');
+  const chip = (name, c) => {
+    const b = el('button', 'cp-chip'); b.type = 'button'; b.style.background = c; b.title = `${name} ${c}`;
+    b.setAttribute('aria-label', b.title);
+    b.addEventListener('click', () => took(c));
+    return b;
+  };
+  for (const row of SWATCHES) { const rw = el('div', 'cp-row'); rw.append(...row.map(([n, c]) => chip(n, c))); shelf.append(rw); }
+  shelf.append(recentRow);
+  const showShelf = () => {
+    shelf.hidden = !prefs.shelf; press(shelfBtn, prefs.shelf);
+    recentRow.replaceChildren(...prefs.recent.map((c) => chip('Recent', c)));
+  };
+  // A picked color goes to the front of the recent row at once; drags and typing only count once the popup closes.
+  let dirty = false;
+  const remember = () => { dirty = false; prefs.recent = addRecent(prefs.recent, hex()); savePrefs(prefs); showShelf(); };
+  head.append(swatch, dropper, ...modes, dice, shelfBtn);
+  pop.append(sv, hue, head, fields, shelf);
   // Typing here never reaches the editor's shortcuts.
   pop.addEventListener('keydown', (e) => e.stopPropagation());
   // In the window the anchor is in (a tool window can be popped out on its own).
@@ -101,7 +140,7 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
     swatch.style.background = hex();
     for (const f of fields.querySelectorAll('input')) if (D.activeElement !== f) f.value = f.read();
   };
-  const changedNow = (draft) => { paint(); (draft ? onInput : onChange)?.(hex()); };
+  const changedNow = (draft) => { dirty = true; paint(); (draft ? onInput : onChange)?.(hex()); };
 
   const drag = (canvas, at) => {
     canvas.addEventListener('pointerdown', (e) => {
@@ -142,7 +181,7 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
     return wrap;
   };
   const setRgb = (k) => (n) => { const c = hsvToRgb(h, s, v); c[k] = n; [h, s, v] = rgbToHsv(...c); };
-  // The hex box with the eyedropper before it, and under it the same width split in three for RGB and then HSV.
+  // The one hex box, or the same width split in three for RGB or HSV.
   const hexField = () => {
     const wrap = el('label', 'cp-field cp-hex'); wrap.title = 'Hex';
     const i = el('input'); i.read = () => hex().slice(1); i.value = i.read(); i.spellcheck = false; i.setAttribute('aria-label', 'Hex');
@@ -152,27 +191,33 @@ export function openColor(anchor, value, { onInput, onChange } = {}) {
     wrap.append(i);
     return wrap;
   };
-  fields.append(
-    dropper, hexField(),
-    ...['Red', 'Green', 'Blue'].map((n, k) => scrub(n, () => String(Math.round(hsvToRgb(h, s, v)[k])), setRgb(k), 1, 0, 255)),
-    scrub('Hue', () => String(Math.round(h)), (n) => { h = n; }, 1, 0, 359.9),
-    scrub('Saturation', () => String(Math.round(s * 100)), (n) => { s = n / 100; }, 0.5, 0, 100),
-    scrub('Value (brightness)', () => String(Math.round(v * 100)), (n) => { v = n / 100; }, 0.5, 0, 100),
-  );
+  const showFields = () => {
+    MODES.forEach(([m], k) => press(modes[k], m === prefs.mode));
+    fields.replaceChildren(...(prefs.mode === 'hex' ? [hexField()] : prefs.mode === 'hsv' ? [
+      scrub('Hue', () => String(Math.round(h)), (n) => { h = n; }, 1, 0, 359.9),
+      scrub('Saturation', () => String(Math.round(s * 100)), (n) => { s = n / 100; }, 0.5, 0, 100),
+      scrub('Value (brightness)', () => String(Math.round(v * 100)), (n) => { v = n / 100; }, 0.5, 0, 100),
+    ] : ['Red', 'Green', 'Blue'].map((n, k) => scrub(n, () => String(Math.round(hsvToRgb(h, s, v)[k])), setRgb(k), 1, 0, 255))));
+  };
+  showFields(); showShelf();
   paint();
 
-  // Beside the box: to its right, or to its left where the right edge is too close; kept inside the window.
-  const b = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
-  const pw = pop.offsetWidth; const ph = pop.offsetHeight;
-  const x = b.right + 8 + pw < Wn.innerWidth ? b.right + 8 : Math.max(4, b.left - 8 - pw);
-  pop.style.left = `${x}px`; pop.style.top = `${clamp(b.top - 8, 4, Wn.innerHeight - ph - 4)}px`;
+  // Beside the box: to its right, or to its left where the right edge is too close; kept inside the window. Placed
+  // again when the swatches open or close, so the taller popup still fits.
+  function place() {
+    const b = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+    const pw = pop.offsetWidth; const ph = pop.offsetHeight;
+    const x = b.right + 8 + pw < Wn.innerWidth ? b.right + 8 : Math.max(4, b.left - 8 - pw);
+    pop.style.left = `${x}px`; pop.style.top = `${clamp(b.top - 8, 4, Wn.innerHeight - ph - 4)}px`;
+  }
+  place();
 
   const away = (e) => { if (!picking && !pop.contains(e.target)) close(); };
   const key = (e) => { if (e.key === 'Escape' && !picking) close(); };
   setTimeout(() => { D.addEventListener('pointerdown', away, true); D.addEventListener('keydown', key); }, 0);
   function close() {
     D.removeEventListener('pointerdown', away, true); D.removeEventListener('keydown', key);
-    picking?.(); pop.remove(); if (current === handle) current = null;
+    picking?.(); if (dirty) remember(); pop.remove(); if (current === handle) current = null;
   }
   const handle = { close };
   current = handle;

@@ -11,7 +11,7 @@ import { atlasPixels, slotPixels, textureSource, textureChoices, atlasChoices } 
 import { el, numberField, checkField, selectField } from './fields.js';
 import { sproutFromPixels } from './sprout.js';
 import { readDataUrl, pickFile, downloadText } from './io.js';
-import { snapBar, snapOn, snapTo, TURN_STEP, SCALE_STEP } from './snap.js';
+import { snapBar, snapOn, snapTo, snapStep } from './snap.js';
 
 // Auto detect's settings, kept on the material.
 export const detectOpts = (p) => ({
@@ -213,8 +213,8 @@ export class AtlasEditor {
   }
 
   isOpen() { return !this.root.hidden; }
-  // Pixels per grid step for snapping: 64 steps across the picture.
-  gridStep() { return Math.max(1, Math.round(Math.max(this.pixels?.width || 1, this.pixels?.height || 1) / 64)); }
+  // Pixels per grid step for snapping: the move step is in 16ths of the picture's longer side (0.25 = 64 steps across).
+  gridStep() { return Math.max(1, Math.round((Math.max(this.pixels?.width || 1, this.pixels?.height || 1) / 16) * snapStep('cut', 'move'))); }
   get cuts() { return this.node.params.cutouts || []; }
   get cut() { return this.cuts[this.active]; }
 
@@ -1040,7 +1040,7 @@ export class AtlasEditor {
     if (d.xform) {
       const a = Math.atan2(y - d.pivot[1], x - d.pivot[0]) - d.a0; const f = Math.hypot(x - d.pivot[0], y - d.pivot[1]) / Math.max(d.d0, 1e-3);
       const o = d.turn
-        ? { a: snapOn('cut', 'turn', e) ? snapTo(a, TURN_STEP) : a, f: Math.max(0.05, snapOn('cut', 'scale', e) ? snapTo(f, SCALE_STEP) : f) }
+        ? { a: snapOn('cut', 'turn', e) ? snapTo(a, snapStep('cut', 'turn')) : a, f: Math.max(0.05, snapOn('cut', 'scale', e) ? snapTo(f, snapStep('cut', 'scale')) : f) }
         : { dx: by(x - d.start[0]), dy: by(y - d.start[1]) };
       d.moved = true;
       this.node.params.cutouts[this.active] = this.transformed(d.xform, d.pivot, o);
