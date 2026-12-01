@@ -1,16 +1,21 @@
 // The painter: a full-screen picture editor with layers, brushes, fills, gradients, selections, vector shapes
-// (curves that stay editable until rasterized) and per-layer adjustments. openPainter() is the only entry; Apply
-// hands back the flattened picture as a PNG data URL.
+// (curves that stay editable until rasterized) and per-layer adjustments. openPainter() is the only entry; Save and
+// Apply hand back the flattened picture as a PNG data URL plus the layered document (state), which reopens editable.
 import { el, numberField, checkField, selectField } from './fields.js';
 import { openColor, closeColor, hexToRgb, rgbToHex } from './colorpop.js';
 import { ADJ, adjPlain, applyAdjust, floodMask } from './painter/ops.js';
 import * as S from './painter/shapes.js';
+import * as B from './painter/brush.js';
+import { zoomAround, clampView, wheelIntent } from './painter/view.js';
+import { normState, STYLE } from './painter/doc.js';
 
 let open = null;
 
-export function openPainter({ title = 'Paint', width = 1024, height = 1024, image = null, onApply } = {}) {
+// image: the flattened picture (URL) to start from; state: a document from an earlier onSave/onApply, which wins.
+// onApply(dataUrl, state) saves and closes; onSave(dataUrl, state) saves and stays open.
+export function openPainter({ title = 'Paint', width = 1024, height = 1024, image = null, state = null, onApply, onSave } = {}) {
   open?.close(true);
-  open = makePainter({ title, width, height, image, onApply });
+  open = makePainter({ title, width, height, image, state, onApply, onSave });
   return open;
 }
 
@@ -24,6 +29,7 @@ const ICON = {
   shape: '<path d="M4 19C3 9 14 3 20 5c1 7-6 15-16 14z"/><path d="M4 19 15 9"/>',
   edit: '<path d="M5 3l12 7-5.5 1.5L9 17z"/><rect x="15" y="15" width="5" height="5"/>',
   picker: '<path d="M14.5 3.5l6 6-2.5 2.5-6-6z"/><path d="M13 7.5l-8 8V19h3.5l8-8"/>',
+  hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V11M11 10.5V4a1.5 1.5 0 0 1 3 0v7M14 10.5V5.5a1.5 1.5 0 0 1 3 0V12M17 11a1.5 1.5 0 0 1 3 0v3c0 4-2.7 7-6.5 7-2.6 0-4.2-1.2-5.6-3.4L4 13.2a1.5 1.5 0 0 1 2.5-1.7L8 13"/>',
 };
 const TOOLS = [
   ['brush', 'Brush (B)', 'Paint with a soft or hard brush. A pen\'s pressure can change size and strength.'],
@@ -35,19 +41,28 @@ const TOOLS = [
   ['select', 'Select (M)', 'Mark an area: painting, fills and moves then stay inside it.'],
   ['move', 'Move (V)', 'Drag to move the layer, or the selected pixels.'],
   ['picker', 'Pick colour (I)', 'Click the picture to take its colour. Alt+click does this with any tool.'],
+  ['hand', 'Hand (H)', 'Drag to move around the picture. Any tool: middle or right drag, or hold Space; two fingers on a touch screen.'],
 ];
-const KEYS = { b: 'brush', e: 'eraser', f: 'fill', g: 'gradient', u: 'shape', a: 'edit', m: 'select', v: 'move', i: 'picker' };
+const KEYS = { b: 'brush', e: 'eraser', f: 'fill', g: 'gradient', u: 'shape', a: 'edit', m: 'select', v: 'move', i: 'picker', h: 'hand' };
 const BLENDS = [['normal', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'], ['overlay', 'Overlay']];
+// Brush and eraser: soft = how much of the edge fades; flow = paint per dab (builds up), opacity = the most a
+// stroke can reach; spacing is a share of the size; the p* switches let pen pressure change size, opacity, flow and
+// softness through the curve and minimum; scatter and the *Jit settings vary each dab.
+const BRUSH = {
+  tip: 'round', size: 24, soft: 0.3, opacity: 1, flow: 0.7, spacing: 0.1, smooth: 0, angle: 0, follow: false, mode: 'paint', tipInvert: false,
+  pSize: true, pOpacity: false, pFlow: false, pSoft: false, pCurve: 0, pMin: 0.1,
+  scatter: 0, sizeJit: 0, angleJit: 0, hueJit: 0, valJit: 0,
+};
 const DEF = {
-  brush: { size: 24, hard: 0.7, opacity: 1, flow: 0.7, pSize: true, pOpacity: false },
-  eraser: { size: 40, hard: 0.8, opacity: 1, flow: 1, pSize: true, pOpacity: false },
+  brush: { ...BRUSH },
+  eraser: { ...BRUSH, size: 40, soft: 0.2, flow: 1 },
   fill: { tol: 32, all: true }, gradient: { type: 'linear', clear: false, opacity: 1 }, select: { mode: 'rect' },
   shape: { kind: 'ellipse', closed: true }, leaf: { ...S.LEAF },
-  style: { fill: 'solid', a: '#4a8a22', b: '#c6e07a', bClear: false, angle: 90, sw: 0, sc: '#1d3510' },
+  style: { ...STYLE }, dock: { edit: true, adjust: false },
 };
 const loadOpt = () => { try { const o = JSON.parse(localStorage.getItem('canopy-painter') || '{}'); return Object.fromEntries(Object.entries(DEF).map(([k, v]) => [k, { ...v, ...o[k] }])); } catch { return structuredClone(DEF); } };
 
-function makePainter({ title, width, height, image, onApply }) {
+function makePainter({ title, width, height, image, state, onApply, onSave }) {
   const opt = loadOpt();
   const saveOpt = () => { try { localStorage.setItem('canopy-painter', JSON.stringify(opt)); } catch { /* private mode */ } };
   const clampSize = (n) => Math.max(1, Math.min(4096, Math.round(n) || 1024));
@@ -61,9 +76,13 @@ function makePainter({ title, width, height, image, onApply }) {
   root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', title);
   const top = el('div', 'pt-top'); const ctx = el('div', 'pt-ctx'); const tools = el('div', 'pt-tools');
   const view = el('div', 'pt-view'); const canvas = el('canvas'); view.append(canvas);
-  const side = el('div', 'pt-side'); const hint = el('div', 'pt-hint');
+  const hint = el('div', 'pt-hint');
+  // Side docks: Adjust on the left, Edit (layers) on the right, each opened and closed by its tab on the edge.
+  const dockL = el('div', 'pt-dock pt-dock-l'); const dockR = el('div', 'pt-dock pt-dock-r');
+  const adjPanel = el('div', 'pt-side'); const side = el('div', 'pt-side');
+  const pop = el('div', 'pt-pop'); pop.hidden = true;
   view.append(hint);
-  root.append(top, ctx, tools, view, side);
+  root.append(top, ctx, tools, dockL, view, dockR, pop);
   document.body.append(root);
   const g = canvas.getContext('2d');
 
@@ -203,10 +222,9 @@ function makePainter({ title, width, height, image, onApply }) {
     const k = Math.min((Wv - 40) / P.W, (Hv - 40) / P.H, 4);
     P.view = { k, x: (Wv - P.W * k) / 2, y: (Hv - P.H * k) / 2 }; need();
   }
-  function zoomAt(f, sx, sy) {
-    const v = P.view; const k = Math.min(64, Math.max(0.02, v.k * f)); const t = k / v.k;
-    P.view = { k, x: sx - (sx - v.x) * t, y: sy - (sy - v.y) * t }; need();
-  }
+  const setView = (v) => { P.view = clampView(v, P.W, P.H, view.clientWidth || 800, view.clientHeight || 600); need(); };
+  const zoomAt = (f, sx, sy) => setView(zoomAround(P.view, f, sx, sy));
+  const panBy = (dx, dy) => setView({ ...P.view, x: P.view.x + dx, y: P.view.y + dy });
 
   // ---------- history ----------
   let hist = []; let hi = -1;
@@ -219,13 +237,14 @@ function makePainter({ title, width, height, image, onApply }) {
       }),
     };
   }
+  let edits = 0; let savedAt = 0; // edits counts changes, so closing knows if anything is unsaved
   function commit() {
-    hist = hist.slice(0, hi + 1); hist.push(snapshot());
+    edits++; hist = hist.slice(0, hi + 1); hist.push(snapshot());
     if (hist.length > 40) hist.shift();
     hi = hist.length - 1; refresh();
   }
   function restore(st) {
-    const old = new Map(P.layers.map((l) => [l.id, l]));
+    edits++; const old = new Map(P.layers.map((l) => [l.id, l]));
     if (st.W !== P.W || st.H !== P.H) setSize(st.W, st.H);
     P.layers = st.layers.map((s) => {
       const l = old.get(s.id) || mkLayer(s.kind, s.name); l.id = s.id;
@@ -286,33 +305,75 @@ function makePainter({ title, width, height, image, onApply }) {
 
   // ---------- tools ----------
   const pressure = (e) => (e.pointerType === 'pen' ? Math.max(0.05, e.pressure || 0) : 1);
+  // Brush tips: a white canvas with the tip's alpha (for paint) and the raw mask (for the pixel modes), cached.
+  const tips = new Map(); let picData = null; let picVer = 0;
+  function setPicTip(img, save = false) {
+    const f = Math.min(1, 256 / Math.max(img.width, img.height)); const c = cv(Math.max(1, Math.round(img.width * f)), Math.max(1, Math.round(img.height * f)));
+    const x = c.getContext('2d'); x.drawImage(img, 0, 0, c.width, c.height);
+    try { picData = x.getImageData(0, 0, c.width, c.height); } catch { say('That picture cannot be used as a brush.'); return; }
+    picVer++; tips.clear();
+    if (save) try { localStorage.setItem('canopy-painter-tip', c.toDataURL('image/png')); } catch { /* private mode: kept until closed */ }
+  }
+  function tipOf(o, soft) {
+    const n = Math.min(512, Math.max(16, 2 ** Math.ceil(Math.log2(o.size))));
+    const sq = Math.round(soft * 20) / 20; const pic = o.tip === 'picture' && picData;
+    const key = `${pic ? 'picture' : o.tip === 'picture' ? 'round' : o.tip}|${n}|${sq}|${pic ? `${picVer}|${o.tipInvert}` : ''}`;
+    let t = tips.get(key);
+    if (!t) {
+      if (tips.size > 48) tips.clear();
+      const mask = B.tipMask(key.split('|')[0], n, sq, pic ? B.alphaFromPixels(picData, o.tipInvert) : null);
+      const img = new ImageData(n, n);
+      for (let i = 0; i < mask.length; i++) { img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = 255; img.data[i * 4 + 3] = mask[i] * 255; }
+      const c = cv(n, n); c.getContext('2d').putImageData(img, 0, 0); t = { n, mask, canvas: c }; tips.set(key, t);
+    }
+    return t;
+  }
   function stroke(p, e, erase) {
     const l = paintLayer(); if (!l) return null;
-    const o = opt[erase ? 'eraser' : 'brush'];
+    const o = opt[erase ? 'eraser' : 'brush']; const mode = erase ? 'paint' : o.mode;
     const pre = copyOf(l.canvas); const b = buf.getContext('2d'); b.clearRect(0, 0, P.W, P.H);
-    const D = Math.min(512, Math.ceil(o.size) + 2); const dab = cv(D, D); const dc = dab.getContext('2d');
-    const gr = dc.createRadialGradient(D / 2, D / 2, 0, D / 2, D / 2, D / 2); const col = erase ? '#000000' : P.color;
-    gr.addColorStop(0, col); gr.addColorStop(Math.min(0.99, o.hard), col); gr.addColorStop(1, fade(col));
-    dc.fillStyle = gr; dc.fillRect(0, 0, D, D);
-    let last = null;
-    const stamp = (q, pr) => {
-      const r = (o.size / 2) * (o.pSize ? Math.max(0.05, pr) : 1);
-      b.globalAlpha = o.flow * (o.pOpacity ? pr : 1); b.drawImage(dab, q.x - r, q.y - r, r * 2, r * 2);
+    // Paint goes onto an empty stroke buffer laid over the layer (flow builds up in it, opacity caps it); the pixel
+    // modes work on a copy of the layer instead.
+    let edit = null; let ec = null;
+    if (mode !== 'paint') { edit = cv(); ec = edit.getContext('2d', { willReadFrequently: true }); ec.drawImage(pre, 0, 0); }
+    const rgb = hexToRgb(P.color); const dabC = cv(1, 1); const dc = dabC.getContext('2d');
+    let dabT = null; let dabCol = ''; let carry = null; let dabs = 0;
+    const stamp = (q, pr, dir) => {
+      const d = B.dabParams(o, pr, Math.random, dir); const t = tipOf(o, d.soft);
+      const x = q.x + d.dx; const y = q.y + d.dy; dabs++;
+      if (edit) {
+        // shortcut: smudge keeps one dab size (no pen size) so the paint it carries lines up; pixel modes stop at 400px.
+        const D = Math.max(2, Math.min(400, Math.round(mode === 'smudge' ? o.size : d.size)));
+        const x0 = Math.round(x - D / 2); const y0 = Math.round(y - D / 2);
+        const img = ec.getImageData(x0, y0, D, D);
+        const c = B.modeDab(img, B.sampleMask(t.mask, t.n, D, d.angle), d.alpha, mode, carry);
+        if (mode === 'smudge') carry = c;
+        ec.putImageData(img, x0, y0); return;
+      }
+      const col = erase ? '#000000' : o.hueJit || o.valJit ? rgbToHex(...B.shiftColor(rgb, d.hue, d.val)) : P.color;
+      if (dabT !== t || dabCol !== col) {
+        dabC.width = dabC.height = t.n; dc.drawImage(t.canvas, 0, 0);
+        dc.globalCompositeOperation = 'source-in'; dc.fillStyle = col; dc.fillRect(0, 0, t.n, t.n); dc.globalCompositeOperation = 'source-over';
+        dabT = t; dabCol = col;
+      }
+      const r = d.size / 2;
+      b.save(); b.globalAlpha = d.alpha; b.translate(x, y); b.rotate(d.angle); b.drawImage(dabC, -r, -r, r * 2, r * 2); b.restore();
     };
+    const gapOf = (pr) => Math.max(0.5, o.size * (o.pSize ? B.pressureCurve(pr, o.pCurve, o.pMin) : 1) * o.spacing);
+    let last = null; let sm = null; let lastPr = 1; let end = p;
     const step = (q, pr) => {
-      if (!last) { stamp(q, pr); last = { ...q, rest: 0 }; return; }
-      const gap = Math.max(0.5, o.size * (o.pSize ? Math.max(0.05, pr) : 1) * 0.12);
-      const dx = q.x - last.x; const dy = q.y - last.y; const d = Math.hypot(dx, dy);
-      let t = gap - last.rest;
-      for (; t <= d; t += gap) stamp({ x: last.x + (dx * t) / d, y: last.y + (dy * t) / d }, pr);
-      last = { ...q, rest: d - (t - gap) };
+      lastPr = pr;
+      // Following the stroke, the first dab waits for the direction.
+      if (!last) { if (!o.follow) stamp(q, pr, 0); last = { ...q, rest: o.follow ? gapOf(pr) : 0 }; return; }
+      const r = B.spaceDabs(last, q, gapOf(pr)); for (const c of r.pts) stamp(c, pr, r.dir); last = r.last;
     };
-    P.live = l; step(p, pressure(e));
-    const show = () => layOver(l, pre, buf, o.opacity, erase ? 'destination-out' : 'source-over');
+    const feed = (raw, pr) => { sm = sm ? B.steady(sm, raw, o.smooth) : raw; step(sm, pr); };
+    P.live = l; feed(p, pressure(e));
+    const show = () => (edit ? layOver(l, pre, edit, o.opacity) : layOver(l, pre, buf, o.opacity, erase ? 'destination-out' : 'source-over'));
     show();
     return {
-      move(q, ev) { for (const c of ev.getCoalescedEvents?.() || [ev]) step(toDoc(c), pressure(c)); show(); },
-      up() { P.live = null; commit(); },
+      move(q, ev) { const list = ev.getCoalescedEvents?.(); for (const c of list?.length ? list : [ev]) { end = toDoc(c); feed(end, pressure(c)); } show(); },
+      up() { if (o.smooth > 0) step(end, lastPr); if (!dabs) stamp(last, lastPr, 0); show(); P.live = null; commit(); },
       cancel() { l.ctx.clearRect(0, 0, P.W, P.H); l.ctx.drawImage(pre, 0, 0); l.ver++; P.live = null; need(); },
     };
   }
@@ -556,7 +617,7 @@ function makePainter({ title, width, height, image, onApply }) {
       case 'shape': return drawShape(p, e);
       case 'edit': return edit(p, e);
       case 'picker': pick(p); return { move: (q) => pick(q), up() {} };
-      default: return null;
+      default: return null; // the hand pans before a tool starts
     }
   }
   canvas.addEventListener('pointerdown', (e) => {
@@ -570,10 +631,13 @@ function makePainter({ title, width, height, image, onApply }) {
       return;
     }
     if (pinch) return;
-    if (e.button === 1 || (e.button === 0 && space) || e.button === 2) { e.preventDefault(); pan = { ...local(e), v: { ...P.view } }; return; }
+    // Pan: middle or right button (a pen's barrel button too), Space + drag, or the hand tool with mouse, pen or finger.
+    if (e.button === 1 || e.button === 2 || (e.button === 0 && (space || P.tool === 'hand'))) {
+      e.preventDefault(); endAction(); pan = { ...local(e), v: { ...P.view }, id: e.pointerId }; cursor(); return;
+    }
     // Palm rest: a finger or palm does not paint while a pen was used in the last few seconds.
     if (e.pointerType === 'touch' && performance.now() - penAt < 3000) return;
-    if (e.button !== 0 || act) return;
+    if (e.button !== 0 || act || pan) return;
     act = startTool(toDoc(e), e);
   });
   canvas.addEventListener('pointermove', (e) => {
@@ -583,32 +647,39 @@ function makePainter({ title, width, height, image, onApply }) {
       const t = [...ptrs.values()].filter((q) => q.type === 'touch'); if (t.length < 2) return;
       const [a, b] = t; const d = Math.hypot(a.x - b.x, a.y - b.y) || 1; const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const k = Math.min(64, Math.max(0.02, pinch.k * (d / pinch.d))); const f = k / pinch.v.k;
-      P.view = { k, x: c.x - (pinch.c.x - pinch.v.x) * f, y: c.y - (pinch.c.y - pinch.v.y) * f }; need(); return;
+      setView({ k, x: c.x - (pinch.c.x - pinch.v.x) * f, y: c.y - (pinch.c.y - pinch.v.y) * f }); return;
     }
-    if (pan) { const q = local(e); P.view = { ...pan.v, x: pan.v.x + q.x - pan.x, y: pan.v.y + q.y - pan.y }; need(); return; }
+    if (pan) { if (e.pointerId === pan.id) { const q = local(e); setView({ ...pan.v, x: pan.v.x + q.x - pan.x, y: pan.v.y + q.y - pan.y }); } return; }
     P.hover = e.pointerType === 'touch' ? null : toDoc(e);
     if (act) act.move?.(toDoc(e), e); else if (P.tool === 'brush' || P.tool === 'eraser') need();
   });
   const up = (e) => {
     ptrs.delete(e.pointerId);
     if (pinch) { if (![...ptrs.values()].some((q) => q.type === 'touch')) pinch = null; return; }
-    if (pan) { pan = null; return; }
+    if (pan) { if (e.pointerId === pan.id) { pan = null; cursor(); } return; }
     if (act) { const a = act; act = null; if (e.type === 'pointercancel') a.cancel?.(); else a.up?.(toDoc(e), e); }
   };
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
   canvas.addEventListener('pointerleave', () => { P.hover = null; need(); });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  // The middle button would start the browser's autoscroll instead of panning.
+  for (const t of ['mousedown', 'auxclick']) canvas.addEventListener(t, (e) => { if (e.button === 1) e.preventDefault(); });
   canvas.addEventListener('dblclick', (e) => { if (P.tool === 'shape' && P.pen) finishPen(); else if (P.tool === 'edit') toggleCorner(toDoc(e)); });
-  canvas.addEventListener('wheel', (e) => { e.preventDefault(); const q = local(e); zoomAt(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015)), q.x, q.y); }, { passive: false });
+  view.addEventListener('wheel', (e) => {
+    e.preventDefault(); const w = wheelIntent(e);
+    if (w.zoom) { const q = local(e); zoomAt(w.zoom, q.x, q.y); } else panBy(...w.pan);
+  }, { passive: false });
+  const cursor = () => { canvas.style.cursor = pan ? 'grabbing' : space || P.tool === 'hand' ? 'grab' : ''; };
   const finishPenIfEmpty = () => { if (P.pen && P.pen.s.pts.length < 2) finishPen(true); };
 
   const onKey = (e) => {
     if (e.target.closest?.('input, textarea, select, .colorpop')) return;
     e.stopPropagation();
     const k = e.key.toLowerCase(); const mod = e.ctrlKey || e.metaKey;
-    if (k === ' ') { space = true; e.preventDefault(); return; }
+    if (k === ' ') { if (!space) { space = true; cursor(); } e.preventDefault(); return; }
     if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
     if (mod && k === 'y') { e.preventDefault(); redo(); return; }
+    if (mod && k === 's') { e.preventDefault(); if (onSave) save(); return; }
     if (mod && k === 'a') { e.preventDefault(); const p = new Path2D(); p.rect(0, 0, P.W, P.H); setSel(p); return; }
     if (mod && k === 'd') { e.preventDefault(); setSel(null); return; }
     if (mod) return;
@@ -623,8 +694,10 @@ function makePainter({ title, width, height, image, onApply }) {
     if ((k === '[' || k === ']') && opt[P.tool]?.size) { opt[P.tool].size = Math.max(1, Math.min(500, opt[P.tool].size * (k === ']' ? 1.2 : 1 / 1.2))); saveOpt(); buildCtx(); need(); return; }
     if (KEYS[k]) setTool(KEYS[k]);
   };
-  const onKeyUp = (e) => { if (e.key === ' ' && !e.target.closest?.('input, textarea, select')) { space = false; e.preventDefault(); } };
-  addEventListener('keydown', onKey, true); addEventListener('keyup', onKeyUp, true);
+  // Space is let go wherever focus is, so it can't stick and turn every click into a pan.
+  const onKeyUp = (e) => { if (e.key !== ' ') return; space = false; cursor(); if (!e.target.closest?.('input, textarea, select')) e.preventDefault(); };
+  const onBlur = () => { space = false; cursor(); };
+  addEventListener('keydown', onKey, true); addEventListener('keyup', onKeyUp, true); addEventListener('blur', onBlur);
   root.addEventListener('keydown', (e) => e.stopPropagation());
   const ro = new ResizeObserver(() => need()); ro.observe(view);
 
@@ -633,17 +706,23 @@ function makePainter({ title, width, height, image, onApply }) {
   for (const [i, n] of [[sizeW, 'Width'], [sizeH, 'Height']]) { i.type = 'number'; i.min = 1; i.max = 4096; i.setAttribute('aria-label', n); i.title = `${n} in pixels`; }
   sizeW.value = P.W; sizeH.value = P.H;
   const undoB = btn('↶', 'Undo (Ctrl+Z)', undo); const redoB = btn('↷', 'Redo (Ctrl+Shift+Z)', redo);
-  const apply = () => {
+  // The flattened picture and the layered document, or null when the picture can't be read back.
+  function output() {
     endAction(); finishPen();
-    let url;
-    try { url = composite().toDataURL('image/png'); } catch { say('This picture comes from another site and cannot be saved. Load it from a file instead.'); return; }
-    close(true); onApply?.(url);
+    try { return [composite().toDataURL('image/png'), docState()]; } catch { say('This picture comes from another site and cannot be saved. Load it from a file instead.'); return null; }
+  }
+  const save = () => { const r = output(); if (!r) return; savedAt = edits; onSave(...r); say('Saved. Your layers stay editable.'); };
+  const apply = () => { const r = output(); if (!r) return; close(true); onApply?.(...r); };
+  const cancel = () => {
+    if (edits !== savedAt && !confirm(onSave ? 'Close without saving? Changes since the last save will be lost.' : 'Close without applying? The painting will be lost.')) return;
+    close(true);
   };
-  const cancel = () => { if (hi > 0 && !confirm('Close without applying? The painting will be lost.')) return; close(true); };
   top.append(el('strong', 'pt-title', title), sizeW, el('span', 'pt-x', '×'), sizeH,
     btn('Resize', 'Change the picture size. Everything is scaled to fit.', () => { endAction(); finishPen(); setSize(clampSize(+sizeW.value), clampSize(+sizeH.value), true); commit(); fit(); }),
     el('span', 'pt-gap'), undoB, redoB, btn('Fit', 'Show the whole picture', fit),
-    btn('Cancel', 'Close without changing the map', cancel), btn('Apply', 'Use this picture for the map', apply, 'mini primary'));
+    btn(onSave ? 'Close' : 'Cancel', onSave ? 'Close the painter; unsaved changes are lost' : 'Close without changing the map', cancel),
+    ...(onSave ? [btn('Save', 'Save the picture to the map and keep the layers to come back to; the painter stays open (Ctrl+S)', save)] : []),
+    btn('Apply', 'Save the picture to the map and close', apply, 'mini primary'));
 
   // ---------- toolbar ----------
   const toolBtns = {};
@@ -658,9 +737,9 @@ function makePainter({ title, width, height, image, onApply }) {
   function setTool(id) {
     if (P.tool === id) return;
     endAction(); if (id !== 'shape') finishPen();
-    P.tool = id; P.hover = null;
+    P.tool = id; P.hover = null; pop.hidden = true;
     for (const [k, b] of Object.entries(toolBtns)) b.classList.toggle('on', k === id);
-    buildCtx(); need();
+    buildCtx(); cursor(); need();
   }
 
   // ---------- tool settings bar ----------
@@ -697,13 +776,47 @@ function makePainter({ title, width, height, image, onApply }) {
     return [f('Width', 'width', 0.05, 1.5, 'How wide the leaf is, as a share of its length'), f('Widest', 'widest', 0.1, 0.9, 'Where along the leaf it is widest'),
       f('Tip', 'tip', 0, 1, 'How round the tip is'), f('Base', 'base', 0, 1, 'How round the base is')];
   }
+  // The rest of the brush settings, in a panel under the settings bar.
+  const tipFile = el('input'); tipFile.type = 'file'; tipFile.accept = 'image/*'; tipFile.hidden = true; root.append(tipFile);
+  tipFile.addEventListener('change', () => {
+    const f = tipFile.files?.[0]; tipFile.value = ''; if (!f) return;
+    const url = URL.createObjectURL(f);
+    loadImage(url).then((img) => { setPicTip(img, true); opt[P.tool === 'eraser' ? 'eraser' : 'brush'].tip = 'picture'; saveOpt(); buildCtx(); if (!pop.hidden) buildPop(); })
+      .catch(() => say('That file could not be read as a picture.')).finally(() => URL.revokeObjectURL(url));
+  });
+  try { const u = localStorage.getItem('canopy-painter-tip'); if (u) loadImage(u).then((img) => setPicTip(img)).catch(() => {}); } catch { /* no storage */ }
+  function buildPop() {
+    const o = opt[P.tool === 'eraser' ? 'eraser' : 'brush']; pop.textContent = '';
+    const head = (t) => el('h4', '', t);
+    pop.append(head('Stroke'),
+      num('Spacing', o, 'spacing', 0.02, 2, 'Gap between dabs, as a share of the size'),
+      num('Smoothing', o, 'smooth', 0, 1, 'Steadies the line: the brush trails the pen on a string'),
+      num('Angle', o, 'angle', -180, 180, 'Turns the tip', null, true),
+      chk('Follow stroke', o, 'follow', 'Turn the tip with the direction of the stroke (leaf and grass tips point along it)'),
+      head('Pen pressure'),
+      chk('Size', o, 'pSize', 'Pressing harder makes the brush bigger'), chk('Opacity', o, 'pOpacity', 'Pressing harder paints stronger'),
+      chk('Flow', o, 'pFlow', 'Pressing harder lays down more paint per dab'), chk('Softness', o, 'pSoft', 'A light touch paints with a softer edge'),
+      num('Curve', o, 'pCurve', -1, 1, 'Above 0 a light touch already gives a lot; below 0 you need to press harder'),
+      num('Minimum', o, 'pMin', 0, 1, 'What the lightest touch still gives'),
+      head('Effects'),
+      num('Scatter', o, 'scatter', 0, 3, 'Spreads dabs around the line, as a share of the size'),
+      num('Size jitter', o, 'sizeJit', 0, 1, 'Each dab a random amount smaller'),
+      num('Angle jitter', o, 'angleJit', 0, 1, 'Each dab turned a random amount (1 = any angle)'));
+    if (P.tool === 'brush') pop.append(num('Hue jitter', o, 'hueJit', 0, 1, 'Each dab a little different in colour'), num('Value jitter', o, 'valJit', 0, 1, 'Each dab a little lighter or darker'));
+    const row = el('div', 'pt-row');
+    row.append(btn('Load picture…', 'Use a picture as the tip: its transparency, or its brightness (white paints)', () => tipFile.click()));
+    pop.append(head('Picture tip'), row, chk('Invert', o, 'tipInvert', 'Swap where the picture paints and where it does not', () => tips.clear()));
+  }
   function buildCtx() {
     ctx.textContent = '';
     const t = P.tool; const o = opt[t]; const add = (...xs) => ctx.append(...xs.flat());
     if (t === 'brush' || t === 'eraser') {
-      add(num('Size', o, 'size', 1, 500, 'Brush size in pixels ([ and ] change it)', need), num('Hardness', o, 'hard', 0, 1, 'Soft edge at 0, hard edge at 1'),
-        num('Opacity', o, 'opacity', 0, 1, 'Strongest the stroke can get'), num('Flow', o, 'flow', 0.02, 1, 'How much paint each dab lays down; low flow builds up'),
-        chk('Pen size', o, 'pSize', 'Pen pressure changes the size'), chk('Pen strength', o, 'pOpacity', 'Pen pressure changes how strong the paint is'));
+      const tip = selectField('Tip', o.tip, B.TIPS, (v) => { o.tip = v; saveOpt(); if (v === 'picture' && !picData) tipFile.click(); }); tip.title = 'The shape of the brush';
+      add(tip, num('Size', o, 'size', 1, 500, 'Brush size in pixels ([ and ] change it)', need), num('Softness', o, 'soft', 0, 1, 'How much of the edge fades out: 0 hard, 1 very soft'),
+        num('Opacity', o, 'opacity', 0, 1, 'The most one stroke can reach, however often you go over a spot'), num('Flow', o, 'flow', 0.02, 1, 'Paint per dab; low flow builds up where you go over it'));
+      if (t === 'brush') { const m = selectField('Mode', o.mode, B.MODES, (v) => { o.mode = v; saveOpt(); }); m.title = 'Paint, or blur, smudge, lighten or darken what is already on the layer'; add(m); }
+      const more = btn('Brush…', 'Spacing, smoothing, pen pressure, scatter, jitter and picture tips', () => { if (pop.hidden) { buildPop(); pop.style.top = `${ctx.getBoundingClientRect().bottom + 4}px`; pop.hidden = false; } else pop.hidden = true; more.classList.toggle('on', !pop.hidden); });
+      more.classList.toggle('on', !pop.hidden); add(more);
     } else if (t === 'fill') {
       add(num('Tolerance', o, 'tol', 0, 255, 'How different a colour can be and still be filled', null, true),
         chk('All layers', o, 'all', 'Find the area to fill from everything you see, not just this layer'), btn('Fill all', 'Fill the whole layer, or the selection, with the first colour', fillAll));
@@ -729,6 +842,7 @@ function makePainter({ title, width, height, image, onApply }) {
         add(btn('Delete', 'Delete this shape (Delete)', deleteShape));
       } else add(el('span', 'pt-note', 'Click a shape to edit it.'));
     } else if (t === 'picker') add(el('span', 'pt-note', 'Click the picture to take a colour.'));
+    else if (t === 'hand') add(el('span', 'pt-note', 'Drag to move around. Mouse wheel or Ctrl+wheel zooms, two fingers on a touchpad move, pinch zooms.'), btn('Fit', 'Show the whole picture', fit), btn('100%', 'Show the picture at its real size', () => { const r = view.getBoundingClientRect(); zoomAt(1 / P.view.k, r.width / 2, r.height / 2); }));
   }
 
   // ---------- layers panel ----------
@@ -756,7 +870,23 @@ function makePainter({ title, width, height, image, onApply }) {
       if (P.layers.length < 2) { say('The last layer cannot be deleted.'); return; }
       P.layers.splice(P.active, 1); P.active = Math.max(0, P.active - 1); P.shapeSel = null; commit();
     }));
+  const adjBox = el('div');
   side.append(el('h4', '', 'Layers'), layerBtns, list, layerOps, props, fileIn);
+  adjPanel.append(adjBox);
+  // Each dock: a tab on the outer edge that opens and closes its panel; open or closed is remembered. The picture
+  // stays put on screen when the view's left edge moves.
+  function dock(box, key, label, tip, panel, tabFirst) {
+    const tab = el('button', 'pt-tab', label); tab.type = 'button'; tab.title = tip;
+    const set = (on) => { panel.hidden = !on; tab.classList.toggle('on', on); tab.setAttribute('aria-expanded', String(on)); };
+    tab.addEventListener('click', () => {
+      const x0 = view.getBoundingClientRect().left;
+      set(panel.hidden); opt.dock[key] = !panel.hidden; saveOpt();
+      P.view = { ...P.view, x: P.view.x - (view.getBoundingClientRect().left - x0) }; need();
+    });
+    box.append(...(tabFirst ? [tab, panel] : [panel, tab])); set(opt.dock[key] !== false);
+  }
+  dock(dockL, 'adjust', 'Adjust', 'Show or hide the layer adjustments', adjPanel, true);
+  dock(dockR, 'edit', 'Edit', 'Show or hide the layers', side, false);
   function shiftLayer(d) {
     const i = P.active; const j = i + d; if (j < 0 || j >= P.layers.length) return;
     [P.layers[i], P.layers[j]] = [P.layers[j], P.layers[i]]; P.active = j; commit();
@@ -789,10 +919,16 @@ function makePainter({ title, width, height, image, onApply }) {
     const bl = selectField('Blend', l.blend, BLENDS, (v) => { l.blend = v; commit(); }); bl.title = 'How the layer mixes with the layers below';
     props.append(op, bl);
     if (l.kind === 'shape') props.append(btn('Rasterize', 'Turn the shapes into paint so brushes and fills work on them. They can no longer be edited as shapes.', () => rasterize()));
+    refreshAdjust();
+  }
+  function refreshAdjust() {
+    adjBox.textContent = ''; const l = L(); if (!l) return;
+    const props = adjBox; // the adjustments live in their own dock
     const a = l.adj; const set = (k) => (v) => { a[k] = v; need(); };
     const nf = (label, k, min, max, tip, unit) => { const f = numberField(label, a[k], { min, max, unit }, set(k), commit); f.title = tip; return f; };
     const cf = (label, k, tip) => { const f = checkField(label, a[k], (v) => { a[k] = v; commit(); }); f.title = tip; return f; };
-    props.append(el('h4', '', 'Adjustments'),
+    const head = el('h4', '', 'Adjustments'); head.append(el('span', 'pt-of', ` · ${l.name}`));
+    props.append(head,
       cf('Remove lighting', 'light', 'Evens out light and shade baked into a photo, so only colour and detail stay'),
       nf('Strength', 'lightStrength', 0, 1, 'How much of the lighting is taken out'),
       nf('Radius', 'lightRadius', 4, 256, 'Size of the light patches to even out, in pixels', 'px'),
@@ -836,20 +972,54 @@ function makePainter({ title, width, height, image, onApply }) {
   function close() {
     if (closed) return; closed = true;
     endAction(); closeColor(); cancelAnimationFrame(raf); ro.disconnect();
-    removeEventListener('keydown', onKey, true); removeEventListener('keyup', onKeyUp, true);
+    removeEventListener('keydown', onKey, true); removeEventListener('keyup', onKeyUp, true); removeEventListener('blur', onBlur);
     root.remove(); if (open?.root === root) open = null;
   }
-  P.layers = [mkLayer('pixel', 'Layer 1')];
-  toolBtns.brush.classList.add('on');
-  commit(); requestAnimationFrame(fit);
-  if (image) {
+  // The saved document: pixels and masks as PNG data URLs, shapes and adjustments as plain data.
+  function maskUrl(m) {
+    const img = new ImageData(P.W, P.H);
+    for (let i = 0; i < m.length; i++) { img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = 255; img.data[i * 4 + 3] = m[i]; }
+    const c = cv(); c.getContext('2d').putImageData(img, 0, 0); return c.toDataURL('image/png');
+  }
+  function docState() {
+    return {
+      v: 1, W: P.W, H: P.H, active: P.active,
+      layers: P.layers.map((l) => ({
+        name: l.name, kind: l.kind, visible: l.visible, opacity: l.opacity, blend: l.blend, adj: { ...l.adj },
+        mask: l.adjMask ? maskUrl(l.adjMask) : null, png: l.kind === 'pixel' ? l.canvas.toDataURL('image/png') : null,
+        shapes: l.kind === 'shape' ? structuredClone(l.shapes) : [],
+      })),
+    };
+  }
+  async function loadState(st) {
+    const s = normState(st); if (!s) return false;
+    const load = (u) => (u ? loadImage(u).catch(() => null) : null);
+    const [pics, masks] = await Promise.all([Promise.all(s.layers.map((l) => load(l.png))), Promise.all(s.layers.map((l) => load(l.mask)))]);
+    if (closed) return true;
+    setSize(s.W, s.H);
+    P.layers = s.layers.map((d, i) => {
+      const l = mkLayer(d.kind, d.name); Object.assign(l, { visible: d.visible, opacity: d.opacity, blend: d.blend, adj: d.adj, shapes: d.shapes });
+      if (pics[i]) l.ctx.drawImage(pics[i], 0, 0, P.W, P.H);
+      if (masks[i]) { const c = cv(); const x = c.getContext('2d'); x.drawImage(masks[i], 0, 0, P.W, P.H); l.adjMask = alphaOf(x.getImageData(0, 0, P.W, P.H)); }
+      return l;
+    });
+    P.active = s.active; P.shapeSel = null; hist = []; hi = -1; commit(); savedAt = edits; fit();
+    return true;
+  }
+  function startImage() {
+    if (!image) return;
     loadImage(image).then((img) => {
       if (closed) return;
       setSize(clampSize(img.naturalWidth || img.width), clampSize(img.naturalHeight || img.height));
       const pic = mkLayer('pixel', 'Picture'); pic.ctx.drawImage(img, 0, 0, P.W, P.H);
       P.layers.forEach((l) => { l.ver++; }); P.layers.unshift(pic); P.active = 1;
-      hist = []; hi = -1; commit(); fit();
+      hist = []; hi = -1; commit(); savedAt = edits; fit();
     }).catch(() => say('The picture could not be loaded; starting with an empty one.'));
   }
+  P.layers = [mkLayer('pixel', 'Layer 1')];
+  toolBtns.brush.classList.add('on'); cursor();
+  commit(); savedAt = edits; requestAnimationFrame(fit);
+  if (state) loadState(state).catch(() => false).then((ok) => { if (!ok) { say('The saved layers could not be read; starting from the picture.'); startImage(); } });
+  else startImage();
   return { root, close, isOpen: () => !closed };
 }

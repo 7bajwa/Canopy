@@ -421,6 +421,7 @@ function placeGizmo() {
   const x = onLeft ? v.x + 10 + (barSide() === 'left' ? bar.width + 6 : 0) : v.x + v.w - prefs.gizmoSize - 10 - (barSide() === 'right' ? bar.width + 6 : 0);
   Object.assign(gizmoEl.style, { left: `${x}px`, top: `${v.y + below + 10}px` });
   placeDials();
+  placeNavs(); // the 3D icons line up under the gizmo and keep clear of it
 }
 
 // Fits the graph into the part of the stage the tree isn't using.
@@ -558,6 +559,8 @@ const matEditor = new MaterialEditor($('#materials'), {
 });
 canopy.atlas = atlas;
 const gizmo = new ViewGizmo(gizmoEl, view);
+// The color popup's eyedropper reads the 3D view right after drawing it, as WebGL clears its pixels once shown.
+view.canvas.renderNow = () => view.renderer.render(view.scene, view.ortho ? view.oCam : view.camera);
 bake = new BakePanel($('#bake'), $('#bake-frame'), {
   view, toast,
   enter: (on) => { view.setOrtho(on); stage.toggleAttribute('data-bake', on); layout(); },
@@ -706,11 +709,10 @@ function placeNavs() {
     if (wall === 'left' || wall === 'right') {
       st[wall] = `${gap}px`;
       if (at == null) Object.assign(st, { top: '', bottom: '', transform: '' }); else Object.assign(st, { top: `${at * 100}%`, transform: 'translateY(-50%)' });
-      if (which === '3d') {
-        // Never behind the gizmo and dials, which sit in this wall's top corner.
-        const corner = (dialsEl.hidden ? gizmoEl.getBoundingClientRect().bottom : dialsEl.getBoundingClientRect().bottom) - s.top;
-        const h = n.getBoundingClientRect().height; const mid = (at ?? (prefs.navAt === 'top' ? 0 : prefs.navAt === 'bottom' ? 1 : 0.5)) * s.height;
-        if (!gizmoEl.hidden && mid - h / 2 < corner + 8) Object.assign(st, { top: `${(corner + 8) / ui}px`, bottom: 'auto', transform: 'none' });
+      if (which === '3d' && !gizmoEl.hidden) {
+        // On the gizmo's wall, centred under the gizmo and dials, so the three read as one column.
+        const g = gizmoEl.getBoundingClientRect(); const cx = g.left + g.width / 2; const nw = n.getBoundingClientRect().width;
+        if ((wall === 'left') === (cx < s.left + s.width / 2)) st[wall] = `${Math.max(gap * ui, (wall === 'left' ? cx - s.left : s.right - cx) - nw / 2) / ui}px`;
       }
     } else {
       st[wall] = `${gap}px`;
@@ -718,48 +720,62 @@ function placeNavs() {
       Object.assign(st, { left: `${(lo + (hi - lo) * (at ?? 0.5)) * 100}%`, transform: 'translateX(-50%)' });
     }
     Object.assign(n.style, st);
-    // Centred on a spot near a corner, the box (and its grip) would hang off the stage: pull it back in.
-    const r = n.getBoundingClientRect(); const m = 4;
-    if (r.width && (r.top < s.top + m || r.bottom > s.bottom - m)) {
-      const top = Math.max(s.top + m, Math.min(s.bottom - m - r.height, r.top)) - s.top;
-      Object.assign(n.style, { top: `${top / ui}px`, bottom: 'auto', transform: wall === 'top' || wall === 'bottom' ? 'translateX(-50%)' : 'none' });
-    }
-    const r2 = n.getBoundingClientRect();
-    if (r2.width && (r2.left < s.left + m || r2.right > s.right - m)) {
-      const left = Math.max(s.left + m, Math.min(s.right - m - r2.width, r2.left)) - s.left;
-      Object.assign(n.style, { left: `${left / ui}px`, right: 'auto', transform: n.style.transform === 'translateY(-50%)' ? 'translateY(-50%)' : 'none' });
-    }
+    keepNavClear(n, wall);
   }
 }
-for (const which of ['2d', '3d']) {
-  const n = $(`#nav${which}`); const grip = n.querySelector('.nav-grip');
-  grip.title = 'Drag to dock these icons on another wall';
-  let drag = null;
-  grip.addEventListener('pointerdown', (e) => { e.stopPropagation(); grip.setPointerCapture(e.pointerId); const b = n.getBoundingClientRect(); drag = { dx: e.clientX - b.left, dy: e.clientY - b.top }; n.classList.add('dragging'); });
-  grip.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const s = stage.getBoundingClientRect(); const ui = prefs.ui || 1;
-    // Kept inside the stage, so the grip can always be caught again.
-    const b = n.getBoundingClientRect();
-    const x = Math.max(0, Math.min(s.width - b.width, e.clientX - s.left - drag.dx)); const y = Math.max(0, Math.min(s.height - b.height, e.clientY - s.top - drag.dy));
-    Object.assign(n.style, { left: `${x / ui}px`, top: `${y / ui}px`, right: 'auto', bottom: 'auto', transform: '' });
-  });
-  grip.addEventListener('pointerup', (e) => {
-    if (!drag) return;
-    drag = null; n.classList.remove('dragging');
-    const s = stage.getBoundingClientRect();
-    const x = Math.max(0, Math.min(s.width, e.clientX - s.left)); const y = Math.max(0, Math.min(s.height, e.clientY - s.top));
-    if (isPortrait()) {
-      const dv = prefs.layout === 'split' ? prefs.splitAt : 0.5;
-      const [lo, hi] = which === '3d' ? [0, dv] : [dv, 1];
-      prefs[`navPW${which}`] = x < s.width / 2 ? 'left' : 'right';
-      prefs[`navPY${which}`] = Math.max(0.1, Math.min(0.9, (y / s.height - lo) / (hi - lo)));
-    } else {
-      const d = dockAt(x, y, s.width, s.height, homeSide(which), navDivide());
-      prefs[`navWall${which}`] = d.wall; prefs[`navY${which}`] = d.at;
+// Near a corner the box would hang off the stage or sit under the toolbar, gizmo or dials, where its grips can't
+// be caught: pushed clear (upright boxes up or down, flat ones sideways) and kept a margin inside the stage.
+function keepNavClear(n, wall) {
+  const s = stage.getBoundingClientRect(); const ui = prefs.ui || 1; const m = 8;
+  const r = n.getBoundingClientRect(); if (!r.width) return;
+  const { width: w, height: h } = r; let x = r.left; let y = r.top;
+  const flat = wall === 'top' || wall === 'bottom';
+  const blocks = [$('#bar'), gizmoEl, dialsEl].filter((e) => e.offsetWidth).map((e) => e.getBoundingClientRect());
+  const inStage = () => { x = Math.max(s.left + m, Math.min(s.right - m - w, x)); y = Math.max(s.top + m, Math.min(s.bottom - m - h, y)); };
+  inStage();
+  for (let pass = 0; pass < 3; pass++) {
+    for (const b of blocks) {
+      if (!(x < b.right && x + w > b.left && y < b.bottom && y + h > b.top)) continue;
+      if (flat) x = (b.left + b.right) / 2 < s.left + s.width / 2 ? b.right + m : b.left - m - w;
+      else y = (b.top + b.bottom) / 2 < s.top + s.height / 2 ? b.bottom + m : b.top - m - h;
     }
-    savePrefs(); placeNavs();
-  });
+    inStage();
+  }
+  if (Math.abs(x - r.left) > 0.5 || Math.abs(y - r.top) > 0.5) Object.assign(n.style, { left: `${(x - s.left) / ui}px`, top: `${(y - s.top) / ui}px`, right: 'auto', bottom: 'auto', transform: 'none' });
+}
+for (const which of ['2d', '3d']) {
+  const n = $(`#nav${which}`);
+  // A grip at both ends, so one can always be caught whichever corner the box sits in.
+  n.append(n.querySelector('.nav-grip').cloneNode());
+  for (const grip of n.querySelectorAll('.nav-grip')) {
+    grip.title = 'Drag to dock these icons on another wall';
+    let drag = null;
+    grip.addEventListener('pointerdown', (e) => { e.stopPropagation(); grip.setPointerCapture(e.pointerId); const b = n.getBoundingClientRect(); drag = { dx: e.clientX - b.left, dy: e.clientY - b.top }; n.classList.add('dragging'); });
+    grip.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const s = stage.getBoundingClientRect(); const ui = prefs.ui || 1;
+      // Kept a margin inside the stage, so a grip can always be caught again.
+      const b = n.getBoundingClientRect(); const m = 8;
+      const x = Math.max(m, Math.min(s.width - b.width - m, e.clientX - s.left - drag.dx)); const y = Math.max(m, Math.min(s.height - b.height - m, e.clientY - s.top - drag.dy));
+      Object.assign(n.style, { left: `${x / ui}px`, top: `${y / ui}px`, right: 'auto', bottom: 'auto', transform: '' });
+    });
+    grip.addEventListener('pointerup', (e) => {
+      if (!drag) return;
+      drag = null; n.classList.remove('dragging');
+      const s = stage.getBoundingClientRect();
+      const x = Math.max(0, Math.min(s.width, e.clientX - s.left)); const y = Math.max(0, Math.min(s.height, e.clientY - s.top));
+      if (isPortrait()) {
+        const dv = prefs.layout === 'split' ? prefs.splitAt : 0.5;
+        const [lo, hi] = which === '3d' ? [0, dv] : [dv, 1];
+        prefs[`navPW${which}`] = x < s.width / 2 ? 'left' : 'right';
+        prefs[`navPY${which}`] = Math.max(0.1, Math.min(0.9, (y / s.height - lo) / (hi - lo)));
+      } else {
+        const d = dockAt(x, y, s.width, s.height, homeSide(which), navDivide());
+        prefs[`navWall${which}`] = d.wall; prefs[`navY${which}`] = d.at;
+      }
+      savePrefs(); placeNavs();
+    });
+  }
 }
 
 // The toolbar docks on any edge of the window by its grip: along the top or bottom, or standing on the left or right.

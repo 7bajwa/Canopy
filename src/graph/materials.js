@@ -49,6 +49,8 @@ export function migrateGraph(graph) {
     for (const m of n.type === 'Dir_Radial' ? [n] : n.params?.mods || []) if (m.type === 'Dir_Radial' && m.params && m.params.lengthBy === undefined) m.params.lengthBy = 'length';
     if (!TABBED.has(n.type)) continue;
     const P = n.params;
+    // A Mesh's UVs once ignored its size; files from before 0.50 keep that mapping.
+    if (n.type === 'Mesh' && P && P.uvMap === undefined) P.uvMap = 'old';
     // Cutouts were once spread Random or By curve (with a Variation); now the curve alone says, flat for random.
     // Those files also drew every cutout at the leaf's full length.
     if (P.cutDist !== undefined) {
@@ -99,7 +101,7 @@ export function migrateGraph(graph) {
     // Urchins once started with Height 100 and Start 0; settings saved without them keep those.
     if (P.place !== undefined) { P.sproutHeight ??= 100; P.sproutStart ??= 0; }
     // Tube UVs once wrapped twice around and repeated by Repeat every; older files keep that.
-    if (P.tileU !== undefined && P.uvMatch === undefined) P.uvMatch = false;
+    if (P.tileU !== undefined && P.uvMatch === undefined && n.type !== 'Mesh') P.uvMatch = false;
     // Transforms were once in world axes with Y up; now they use the gizmo's axes (Z up), and new ones the entity's own.
     if (P.xfSpace === undefined) {
       P.xfSpace = 'world';
@@ -134,6 +136,8 @@ export function migrateGraph(graph) {
     n.type = 'Growth';
     if (n.tab && !['growth', 'place', 'mesh', 'material', 'wind'].includes(n.tab)) n.tab = 'growth';
   }
+  // Growth trees from before the energy model keep the simple one, so they grow the same tree.
+  for (const n of graph.nodes) if (n.type === 'Growth' && n.params && n.params.growModel === undefined) n.params.growModel = 'simple';
   // The Normal slot once had its own Strength beside it; it is the normal map's Strength in Map settings now.
   for (const m of graph.materials) {
     const k = +(m.normalScale ?? 1);

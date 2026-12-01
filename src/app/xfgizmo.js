@@ -19,7 +19,8 @@ const KINDS = [['scale', 0.62], ['translate', 1.15], ['rotate', 0.95]];
 const TRIM = { translate: ['XYZ', 'XY', 'YZ', 'XZ'], scale: ['XY', 'YZ', 'XZ'], rotate: ['XYZE', 'E'] };
 const FIELDS = { translate: ['t'], rotate: ['q'], scale: ['s'], all: ['t', 'q', 's'] };
 const NODE_FIELDS = { translate: ['posX', 'posY', 'posZ'], rotate: ['rotX', 'rotY', 'rotZ'], scale: ['sclX', 'sclY', 'sclZ'] };
-const editable = (n) => n && (n.type === 'Spline' || n.type === 'Mesh');
+// A Growth node's entity is a whole grown plant: every line it grows from one start carries that start's key.
+const editable = (n) => n && (n.type === 'Spline' || n.type === 'Mesh' || n.type === 'Growth');
 const nodeOf = (id) => doc.graph.nodes.find((n) => n.id === id);
 
 export class XfGizmo {

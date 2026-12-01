@@ -34,6 +34,22 @@ function preview(pts, w = 56, h = 30) {
   return c;
 }
 
+// How far (in graph pixels) a press at mx, my lands from the drawn curve, which runs from x 0 to 1.
+export function curveDistance(pts, toX, toY, mx, my) {
+  const table = bakeCurve({ pts });
+  let best = Infinity; let px; let py;
+  for (let i = 0; i <= 120; i++) {
+    const x = toX(i / 120); const y = toY(sampleCurve(table, i / 120));
+    if (i) {
+      const dx = x - px; const dy = y - py; const len = dx * dx + dy * dy;
+      const t = len ? Math.max(0, Math.min(1, ((mx - px) * dx + (my - py) * dy) / len)) : 0;
+      best = Math.min(best, Math.hypot(mx - px - t * dx, my - py - t * dy));
+    }
+    px = x; py = y;
+  }
+  return best;
+}
+
 // scopes: [{ id, label, active }] for the chain above this value, or nothing for a curve that has no chain.
 export function curveEditor(curve, { onChange, onDone, onReset, scopes, scope, onScope }) {
   const W = 320; const H = 190;
@@ -185,13 +201,21 @@ export function curveEditor(curve, { onChange, onDone, onReset, scopes, scope, o
     c.setPointerCapture(e.pointerId);
     const [mx, my] = at(e);
     touching.set(e.pointerId, [mx, my]);
-    if (touching.size === 2) { const [a, b] = [...touching.values()]; drag = { pinch: Math.hypot(a[0] - b[0], a[1] - b[1]), mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; return; }
+    if (touching.size === 2) {
+      // The first finger was the start of a pan or pinch: undo the point it added or moved.
+      if (drag?.point && (drag.added || drag.moved)) { pts = drag.orig; active = -1; send(true); }
+      clearTimeout(drag?.hold);
+      const [a, b] = [...touching.values()]; drag = { pinch: Math.hypot(a[0] - b[0], a[1] - b[1]), mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; return; }
+    if (touching.size > 2) return;
     const hit = nearest(mx, my);
     if (e.button === 1 || e.button === 2) { drag = { pan: [mx, my], hit, moved: false }; return; }
     // Two quick taps on a point remove it, for fingers and pens.
     const now = performance.now();
     if (hit >= 0 && lastTap.i === hit && now - lastTap.t < 450) { lastTap = { t: 0, i: -1 }; remove(hit); drag = null; return; }
     lastTap = { t: now, i: hit };
+    const orig = pts.map((p) => [...p]);
+    // A new point only on or close to the line; a press anywhere else deselects and pans.
+    if (hit < 0 && curveDistance(pts, toX, toY, mx, my) > (e.pointerType === 'touch' ? 20 : 12)) { active = -1; drag = { pan: [mx, my], hit, moved: false }; draw(); return; }
     active = hit;
     if (active < 0) {
       const x = fromX(mx); const y = fromY(my);
@@ -200,7 +224,7 @@ export function curveEditor(curve, { onChange, onDone, onReset, scopes, scope, o
       active = pts.findIndex((p) => p[0] === x && p[1] === y);
       send(true);
     }
-    drag = { point: true, from: [mx, my], moved: false };
+    drag = { point: true, from: [mx, my], moved: false, added: hit < 0, orig };
     // Holding still on a point turns it smooth or sharp.
     if (hit >= 0) {
       drag.hold = setTimeout(() => {
@@ -284,7 +308,7 @@ export function curveEditor(curve, { onChange, onDone, onReset, scopes, scope, o
   }
   presetBtn.addEventListener('click', () => { grid.hidden = !grid.hidden; });
 
-  const tips = el('small', 'curve-tips', 'Click to add • Double-click to remove • Hold to sharpen or smooth • Scroll zooms');
+  const tips = el('small', 'curve-tips', 'Click on the line to add • Double-click to remove • Hold to sharpen or smooth • Scroll zooms');
   wrap.append(head, grid, stage, tips);
   draw();
   return wrap;

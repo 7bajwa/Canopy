@@ -74,6 +74,8 @@ function emitter(ev, dn, q, out) {
       p: pos, d: M(dP), up: M(uP), parent: line, s, pos: at, rel, level: c.level, lengthScale: scale, scale,
       xf: identity ? shapeXf(rot, axes) : null,
       axisScale: !identity && axes.some((a) => a !== 1) ? { k: axes, f: F.map(M) } : null,
+      // The entity editor's scale alone, on the entity's own axes: a grown plant (growth.js) scales by it whole.
+      instXf: ov?.s ? { k: ov.s, f: F.map(M) } : null, gone: !!ov?.hide,
       angleDiv: a / DEG, angleBend: 0, offset: 0, distance: 0, key,
       // Deleted in the entity editor: it keeps its place in the count, so the others stay as they are.
       hide: !!ov?.hide || (line?.youngFrom > 0 && t < line.youngFrom),
@@ -82,6 +84,17 @@ function emitter(ev, dn, q, out) {
       out: M(r0), surfN: n ? M(norm(n)) : null,
     });
   };
+}
+
+// A grown plant's points (each { p, r }) scaled about its base o by an entity edit's xf ({ k per axis, f its axes});
+// the thickness by the average of the three.
+export function instScale(pts, o, xf) {
+  const { k, f } = xf; const kr = Math.cbrt(Math.abs(k[0] * k[1] * k[2]));
+  for (const n of pts) {
+    const d = sub(n.p, o); const c = f.map((e, j) => dot(d, e) * k[j]);
+    n.p = [0, 1, 2].map((i) => o[i] + f[0][i] * c[0] + f[1][i] * c[1] + f[2][i] * c[2]);
+    if (n.r !== undefined) n.r *= kr;
+  }
 }
 
 // v turned by the unit quaternion q = [x, y, z, w].

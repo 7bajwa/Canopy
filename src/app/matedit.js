@@ -173,7 +173,7 @@ export class MaterialEditor {
     color.addEventListener('change', () => this.put(m, s.k, color.value));
     const thumb = el('canvas', 'mat-thumb');
     thumb.width = thumb.height = 52;
-    this.paintThumb(thumb, m[s.map]);
+    this.paintThumb(thumb, m[s.map], m.adjust?.[s.map]?.gen && this.adjOf(m, s));
     const tex = el('select', 'mat-tex');
     tex.setAttribute('aria-label', `${s.l} texture`);
     const add = (id, text) => { const o = el('option', '', text); o.value = id; tex.append(o); };
@@ -215,6 +215,9 @@ export class MaterialEditor {
       }
       // A separate opacity picture reads its alpha only when it has one; otherwise its red (any of R, G, B is the same gray).
       if (s.map === 'opacityMap' && id) m.opacityCh = id === m.texture || await hasAlpha(id, doc.assets) ? 'A' : 'R';
+      // Another picture in a slot made from the Color picture ends the making.
+      if (m.adjust?.[s.map]?.gen) m.adjust = { ...m.adjust, [s.map]: undefined };
+      if (s.k === 'color') this.followColor(m, m.texture, id);
       this.put(m, s.map, id);
       if (s.k === 'color') {
         // A color texture with its own alpha is its opacity too, and a new texture means new cutouts.
@@ -225,35 +228,28 @@ export class MaterialEditor {
     });
     row.append(label, color, thumb, tex);
     // The Color box can hold a gradient instead: along each line, or up the whole plant. With a picture in the
-    // slot there is no gradient, so its button only shows without one.
+    // slot there is no gradient; it is turned on in the Color slot's ⚙ settings.
     const grad = s.k === 'color' && m.colorGrad?.length && !m.texture;
-    if (s.k === 'color') {
-      const p = el('button', 'mini gen-btn', '✎');
-      p.title = m.texture ? 'Paint on the Color picture' : 'Paint a new Color picture';
-      p.setAttribute('aria-label', p.title);
-      p.addEventListener('click', () => this.paint(m, s));
-      row.append(p);
-      if (!m.texture) {
-        const g = el('button', 'mini grad-btn', '');
-        g.title = 'Gradient: a color ramp in place of one color';
-        g.setAttribute('aria-label', 'Color gradient'); g.setAttribute('aria-pressed', !!grad);
-        g.addEventListener('click', () => { this.put(m, 'colorGrad', grad ? null : [[0, m.color || '#5f9a35'], [1, '#ffffff']]); this.render(); });
-        row.append(g);
-      }
-      if (grad) { color.disabled = true; color.title = 'The gradient below sets the color.'; }
-    }
+    if (grad) { color.disabled = true; color.title = 'The gradient below sets the color.'; }
+    const live = !!m.adjust?.[s.map]?.gen;
+    const p = el('button', 'mini gen-btn', '✎');
+    p.title = m[s.map] ? `Paint on the ${s.l} picture` : `Paint a new ${s.l} picture`;
+    p.setAttribute('aria-label', p.title);
+    p.addEventListener('click', () => this.paint(m, s));
+    row.append(p);
     if (s.k !== 'color') {
       const gen = el('button', 'mini gen-btn', '✦');
-      gen.title = m.texture ? `Make the ${s.l} map from the Color picture` : 'Put a picture in the Color slot first, to make this map from it.';
+      gen.title = live ? `The ${s.l} map is made from the Color picture as it changes. Click for its settings.`
+        : m.texture ? `Make the ${s.l} map from the Color picture` : 'Put a picture in the Color slot first, to make this map from it.';
       gen.setAttribute('aria-label', gen.title);
-      gen.setAttribute('aria-pressed', this.gen === s.k);
-      gen.disabled = !m.texture;
-      gen.addEventListener('click', () => { this.gen = this.gen === s.k ? null : s.k; this.render(); });
+      gen.setAttribute('aria-pressed', live);
+      gen.disabled = !m.texture && !live;
+      gen.addEventListener('click', () => (live ? this.openAdjust(m, s) : this.openGen(m, s)));
       row.append(gen);
     }
-    if (m[s.map]) {
+    if (m[s.map] || s.k === 'color') {
       const set = el('button', 'mini map-set', '⚙');
-      const on = !isPlain(kindOfSlot(s.map), m.adjust?.[s.map]);
+      const on = !isPlain(kindOfSlot(s.map), m.adjust?.[s.map]) || !!grad;
       set.title = `${s.l} map settings${on ? ' (some are set)' : ''}: worked in when shown and exported, the picture stays as it is`;
       set.setAttribute('aria-label', `${s.l} map settings`); set.setAttribute('aria-pressed', on);
       set.addEventListener('click', () => this.openAdjust(m, s));
@@ -270,16 +266,46 @@ export class MaterialEditor {
         gradientEditor(m.colorGrad, (st, d) => { paint(st); this.put(m, 'colorGrad', st, !!d); }, () => commit(), () => this.render()));
       wrap.append(box);
     }
-    if (this.gen === s.k && m.texture) wrap.append(this.genPanel(m, s));
     if (!s.extra || !m[s.map]) return wrap;
     wrap.append(numberField(s.extra[1], m[s.extra[0]] ?? MATERIAL_FIELDS[s.extra[0]], s.extra[2], (v, d) => this.put(m, s.extra[0], v, !!d)));
     return wrap;
   }
 
-  // Makes a map from the Color picture: a source (brightness, saturation, alpha or a picked color), levels and filters,
-  // then what it becomes (as is, curvature, occlusion, or normals). The preview updates as values change.
-  genPanel(m, s) {
-    const box = el('div', 'gen');
+  // The fields of a recipe for making a map from the Color picture: a source (brightness, saturation, alpha or a
+  // picked color), levels and filters, then what it becomes (as is, curvature, occlusion, or normals).
+  // change(again): r changed, again = the list needs building anew; done: a change is finished.
+  genList(r, s, change, done = () => {}) {
+    const set = (k, again = false) => (v) => { r[k] = v; change(again); if (again) done(); };
+    const num = (k, l, d, o) => numberField(l, r[k] ?? d, o, set(k), done);
+    const list = [selectField('Source', r.source, [['luminance', 'Brightness'], ['saturation', 'Saturation'], ['alpha', 'Alpha'], ['colorkey', 'Color key']], set('source', true))];
+    list[0].title = 'What of the Color picture the map is made from';
+    if (r.source === 'colorkey') {
+      const row = el('div', 'field');
+      const key = el('input');
+      key.type = 'color'; key.value = r.key || '#ffffff';
+      key.setAttribute('aria-label', 'Color to cut away');
+      key.addEventListener('input', () => { r.key = key.value; change(false); });
+      key.addEventListener('change', () => done());
+      row.append(el('label', '', 'Cut color'), key);
+      list.push(row, num('tolerance', 'Tolerance', 0.15, { min: 0, max: 1 }), num('softness', 'Softness', 0.08, { min: 0, max: 1 }));
+    }
+    list.push(
+      num('brightness', 'Brightness', 0, { min: -1, max: 1 }), num('contrast', 'Contrast', 0, { min: -1, max: 0.95 }),
+      num('black', 'Levels black', 0, { min: 0, max: 1 }), num('white', 'Levels white', 1, { min: 0, max: 1 }), num('gamma', 'Gamma', 1, { min: 0.1, max: 4 }),
+      checkField('Invert', !!r.invert, set('invert', true)),
+      num('blur', 'Blur', 0, { min: 0, max: 16, int: true, unit: 'px' }), num('sharpen', 'Sharpen', 0, { min: 0, max: 4 }),
+    );
+    if (s.k !== 'normalColor') list.push(selectField('Make', r.output || 'plain', [['plain', 'As is'], ['curvature', 'Curvature'], ['ao', 'Occlusion']], set('output', true)));
+    if (r.output === 'normal' || r.output === 'ao' || r.output === 'curvature') list.push(num('strength', 'Strength', r.output === 'curvature' ? 4 : r.output === 'ao' ? 1 : 2, { min: 0, max: 10 }));
+    if (r.output === 'ao') list.push(num('radius', 'Radius', 8, { min: 1, max: 64, int: true, unit: 'px' }));
+    return list;
+  }
+
+  // ✦: a window to make a map from the Color picture, with a preview. Use keeps it made from the Color picture as
+  // that changes (its settings then sit in the map's ⚙ settings); Bake draws it into a picture of its own.
+  openGen(m, s) {
+    this.adjPanel ||= floatPanel('map-settings', 'Map settings', { width: 320 });
+    const P = this.adjPanel;
     const r = { ...GEN[s.k], ...(m.gen?.[s.k] || {}) };
     const preview = el('canvas', 'gen-preview');
     preview.title = 'Preview. With Color key, click it to pick the color to cut away.';
@@ -287,30 +313,7 @@ export class MaterialEditor {
     let small = null; let full = null; let queued = false;
     const draw = () => { if (small) show(preview, makeMap(small, r)); };
     const redraw = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; draw(); }); };
-    const set = (k) => (v) => { r[k] = v; redraw(); };
-    const num = (k, l, d, o) => numberField(l, r[k] ?? d, o, set(k));
-    const build = () => {
-      const list = [selectField('Source', r.source, [['luminance', 'Brightness'], ['saturation', 'Saturation'], ['alpha', 'Alpha'], ['colorkey', 'Color key']], (v) => { r.source = v; build(); redraw(); })];
-      if (r.source === 'colorkey') {
-        const row = el('div', 'field');
-        const key = el('input');
-        key.type = 'color'; key.value = r.key || '#ffffff';
-        key.setAttribute('aria-label', 'Color to cut away');
-        key.addEventListener('input', () => { r.key = key.value; redraw(); });
-        row.append(el('label', '', 'Cut color'), key);
-        list.push(row, num('tolerance', 'Tolerance', 0.15, { min: 0, max: 1 }), num('softness', 'Softness', 0.08, { min: 0, max: 1 }));
-      }
-      list.push(
-        num('brightness', 'Brightness', 0, { min: -1, max: 1 }), num('contrast', 'Contrast', 0, { min: -1, max: 0.95 }),
-        num('black', 'Levels black', 0, { min: 0, max: 1 }), num('white', 'Levels white', 1, { min: 0, max: 1 }), num('gamma', 'Gamma', 1, { min: 0.1, max: 4 }),
-        checkField('Invert', !!r.invert, set('invert')),
-        num('blur', 'Blur', 0, { min: 0, max: 16, int: true, unit: 'px' }), num('sharpen', 'Sharpen', 0, { min: 0, max: 4 }),
-      );
-      if (s.k !== 'normalColor') list.push(selectField('Make', r.output || 'plain', [['plain', 'As is'], ['curvature', 'Curvature'], ['ao', 'Occlusion']], (v) => { r.output = v; build(); redraw(); }));
-      if (r.output === 'normal' || r.output === 'ao' || r.output === 'curvature') list.push(num('strength', 'Strength', r.output === 'curvature' ? 4 : r.output === 'ao' ? 1 : 2, { min: 0, max: 10 }));
-      if (r.output === 'ao') list.push(num('radius', 'Radius', 8, { min: 1, max: 64, int: true, unit: 'px' }));
-      fields.replaceChildren(...list);
-    };
+    const build = () => fields.replaceChildren(...this.genList(r, s, (again) => { if (again) build(); redraw(); }));
     preview.addEventListener('click', (e) => {
       if (r.source !== 'colorkey' || !small) return;
       const b = preview.getBoundingClientRect();
@@ -319,8 +322,20 @@ export class MaterialEditor {
       r.key = `#${[0, 1, 2].map((i) => small.data[p + i].toString(16).padStart(2, '0')).join('')}`;
       build(); redraw();
     });
-    const apply = el('button', 'wide primary', `Make ${s.l} map`);
-    apply.addEventListener('click', () => {
+    const use = el('button', 'wide primary', 'Use');
+    use.title = `The ${s.l} map is made from the Color picture whenever it is shown or exported, so it follows changes to the Color picture. Its settings move to the map's ⚙ settings.`;
+    use.addEventListener('click', () => {
+      (m.gen ||= {})[s.k] = { ...r };
+      m[s.map] = m.texture;
+      if (s.ch) m[s.ch] = 'R';
+      // Settings of a picture that was in the slot don't carry over.
+      m.adjust = { ...m.adjust, [s.map]: { gen: { ...r } } };
+      changed({ layout: true }); commit();
+      this.render(); this.openAdjust(m, s);
+    });
+    const bake = el('button', 'wide', 'Bake');
+    bake.title = `Draws the ${s.l} map into a picture of its own; it then stays as it is when the Color picture changes`;
+    bake.addEventListener('click', () => {
       if (!full) return;
       const c = document.createElement('canvas');
       show(c, makeMap(full, r));
@@ -329,13 +344,14 @@ export class MaterialEditor {
       (m.gen ||= {})[s.k] = { ...r };
       m[s.map] = id;
       if (s.ch) m[s.ch] = 'R';
-      this.gen = null;
       changed({ layout: true }); commit();
       this.deps.toast(`The ${s.l} map is made and in its slot.`);
-      this.render();
+      P.hide(); this.render();
     });
-    box.append(preview, fields, apply);
+    const row = el('div', 'row-buttons'); row.append(bake, use);
+    P.body.replaceChildren(el('p', 'hint', `${m.name} · ${s.l} from Color`), preview, fields, row);
     build();
+    P.show();
     (async () => {
       full = await atlasPixels(m.texture, doc.assets);
       if (!full) return;
@@ -350,7 +366,22 @@ export class MaterialEditor {
       }
       draw();
     })();
-    return box;
+  }
+
+  // A slot's settings as the picture readers take them (textures.js slotPixels); a: the settings, else the saved ones.
+  adjOf(m, s, a = m.adjust?.[s.map]) {
+    const normal = s.map === 'normalMap';
+    return { kind: kindOfSlot(s.map), a, color: normal ? m.texture : null, ...(normal && m.opacityMap ? { mask: m.opacityMap, maskCh: m.opacityCh || 'A' } : {}) };
+  }
+
+  // Slots made from the Color picture follow it to a new picture (id); with none they are emptied.
+  followColor(m, old, id) {
+    if (old === id) return;
+    for (const x of SLOTS) {
+      if (x.k === 'color' || !m.adjust?.[x.map]?.gen || m[x.map] !== old) continue;
+      m[x.map] = id || null;
+      if (!id) m.adjust = { ...m.adjust, [x.map]: undefined };
+    }
   }
 
   // Pictures into their slots, by the slot each name says. Bump fills Normal (read as a bump map) and Gloss fills
@@ -363,6 +394,8 @@ export class MaterialEditor {
       if (keep && m[slot]) continue;
       const id = `img:${Date.now().toString(36)}${(n++).toString(36)}`;
       doc.assets[id] = { name: f.name, url: f.url, path: f.path };
+      if (slot === 'texture') this.followColor(m, m.texture, id);
+      else if (m.adjust?.[slot]?.gen) m.adjust = { ...m.adjust, [slot]: undefined };
       m[slot] = id;
       if (CH_OF[slot] && slot !== 'opacityMap') m[CH_OF[slot]] = 'R';
       if (slot === 'opacityMap') m.opacityCh = await hasAlpha(id, doc.assets) ? 'A' : 'R';
@@ -408,13 +441,24 @@ export class MaterialEditor {
     const kind = kindOfSlot(s.map);
     this.adjPanel ||= floatPanel('map-settings', 'Map settings', { width: 320 });
     const P = this.adjPanel; const body = P.body;
+    // The Color slot without a picture: one color, or a gradient (edited in the material panel).
+    if (!m[s.map]) {
+      const grad = !!m.colorGrad?.length;
+      const g = checkField('Gradient', grad, (v) => { this.put(m, 'colorGrad', v ? [[0, m.color || '#5f9a35'], [1, '#ffffff']] : null); this.render(); });
+      g.title = 'A color ramp in place of one color, along each line or up the whole plant. Its colors are set below the Color slot.';
+      body.replaceChildren(el('p', 'hint', `${m.name} · ${s.l}`), g);
+      P.show();
+      return;
+    }
     const a = { ...ADJUST[kind], ...m.adjust?.[s.map] };
+    if (a.gen) a.gen = { ...a.gen };
     const preview = el('canvas', 'gen-preview');
     let small = null; let color = null; let mask = null; let k = 1; let queued = false;
     const draw = () => {
       if (!small) return;
       // Pixel sizes follow the preview's smaller size.
       const scaled = { ...a, edgeWidth: (a.edgeWidth ?? 6) * k, blur: Math.round((a.blur || 0) * k) };
+      if (a.gen) scaled.gen = { ...a.gen, blur: Math.round((a.gen.blur || 0) * k), radius: Math.max(1, Math.round((a.gen.radius ?? 8) * k)) };
       show(preview, adjustPixels(small, kind, scaled, { color, mask, maskCh: m.opacityCh || 'A' }));
     };
     const redraw = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; draw(); }); };
@@ -422,6 +466,8 @@ export class MaterialEditor {
     const fields = el('div', 'gen-fields');
     const build = () => {
       const list = [];
+      // A map made from the Color picture: its recipe first, then the settings worked in after.
+      if (a.gen) list.push(el('p', 'hint', 'Made from the Color picture'), ...this.genList(a.gen, s, (again) => { if (again) build(); redraw(); }, save), el('p', 'hint', 'Then'));
       // Which channel of the picture the slot reads (the slots with one); a picture without alpha reads R, G or B.
       if (s.ch) {
         const ch = selectField('Channel', m[s.ch] || MATERIAL_FIELDS[s.ch], [['R', 'Red'], ['G', 'Green'], ['B', 'Blue'], ['A', 'Alpha']], (v) => this.put(m, s.ch, v));
@@ -451,15 +497,15 @@ export class MaterialEditor {
     const reset = el('button', 'wide', 'Reset');
     reset.title = 'Every setting of this map back to no change';
     reset.addEventListener('click', () => { Object.assign(a, ADJUST[kind]); save(); build(); draw(); this.render(); });
-    const apply = el('button', 'wide primary', 'Apply');
-    apply.title = 'Draws the settings into a new picture for this slot, then clears them';
+    const apply = el('button', 'wide primary', a.gen ? 'Bake' : 'Apply');
+    apply.title = a.gen ? 'Draws the map into a picture of its own for this slot; it then stays as it is when the Color picture changes'
+      : 'Draws the settings into a new picture for this slot, then clears them';
     apply.addEventListener('click', async () => {
-      const normal = s.map === 'normalMap';
-      const img = await slotPixels(m[s.map], { kind, a: { ...a }, color: normal ? m.texture : null, ...(normal && m.opacityMap ? { mask: m.opacityMap, maskCh: m.opacityCh || 'A' } : {}) }, doc.assets);
+      const img = await slotPixels(m[s.map], this.adjOf(m, s, { ...a }), doc.assets);
       if (!img) return;
       const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').putImageData(img, 0, 0);
       const id = `img:adj${Date.now().toString(36)}`;
-      doc.assets[id] = { name: `${doc.assets[m[s.map]]?.name?.replace(/\.\w+$/, '') || m.name}_${s.l}.png`, url: c.toDataURL('image/png') };
+      doc.assets[id] = { name: `${(a.gen ? m.name : doc.assets[m[s.map]]?.name?.replace(/\.\w+$/, '')) || m.name}_${s.l}.png`, url: c.toDataURL('image/png') };
       m[s.map] = id;
       if (m.adjust) delete m.adjust[s.map];
       changed({ layout: true }); commit();
@@ -485,34 +531,49 @@ export class MaterialEditor {
     })();
   }
 
-  // Paint on a slot's picture, or a new one for an empty slot; the result is a new picture in the slot.
+  // Paint on a slot's picture, or a new one for an empty slot. Each save is a new picture in the slot (so undo
+  // brings back the one before) that keeps the painter's layers (asset.paint), which Paint opens again.
   async paint(m, s) {
+    const cur = m[s.map]; const live = !!m.adjust?.[s.map]?.gen;
+    const state = (!live && doc.assets[cur]?.paint) || null;
     let image = null; let width = 1024; let height = 1024;
-    if (m[s.map]) {
-      const img = await atlasPixels(m[s.map], doc.assets).catch(() => null);
+    if (cur) {
+      // A map made from the Color picture is painted as it shows; the painting then replaces the making.
+      const img = await (live ? slotPixels(cur, this.adjOf(m, s), doc.assets) : atlasPixels(cur, doc.assets)).catch(() => null);
       if (img) { const c = document.createElement('canvas'); show(c, img); image = c.toDataURL('image/png'); width = img.width; height = img.height; }
     }
+    const name = (doc.assets[cur]?.paint && doc.assets[cur].name) || `${(live ? m.name : doc.assets[cur]?.name?.replace(/\.\w+$/, '')) || m.name}_${s.l}.png`;
     let mod;
     try { mod = await import('./painter.js'); } catch (e) { console.warn(e); this.deps.toast('Painting is not available in this version.'); return; }
-    mod.openPainter({
-      title: `${m.name} · ${s.l}`, width, height, image,
-      onApply: async (url) => {
-        const id = `img:paint${Date.now().toString(36)}`;
-        doc.assets[id] = { name: `${doc.assets[m[s.map]]?.name?.replace(/\.\w+$/, '') || m.name}_${s.l}.png`, url };
-        m[s.map] = id;
-        if (s.k === 'color' && !m.opacityMap && await hasAlpha(id, doc.assets)) { m.opacityMap = id; m.opacityCh = 'A'; }
-        changed({ layout: true }); commit();
-        this.render();
-      },
-    });
+    let n = 0;
+    const store = async (url, st) => {
+      const id = `img:paint${Date.now().toString(36)}${(n++).toString(36)}`;
+      doc.assets[id] = { name, url, ...(st ? { paint: st } : {}) };
+      const old = m[s.map];
+      if (m.adjust?.[s.map]?.gen) m.adjust = { ...m.adjust, [s.map]: undefined };
+      if (s.k === 'color') {
+        this.followColor(m, old, id);
+        if (m.opacityMap === old && old) m.opacityMap = id;
+        else if (!m.opacityMap && await hasAlpha(id, doc.assets)) { m.opacityMap = id; m.opacityCh = 'A'; }
+      }
+      m[s.map] = id;
+      changed({ layout: true }); commit();
+      this.render();
+    };
+    mod.openPainter({ title: `${m.name} · ${s.l}`, width, height, image, state, onApply: store, onSave: store });
   }
 
   // A small picture of what's in the slot; a checker when it's empty.
-  async paintThumb(c, name) {
+  // adj: the slot's settings, for a map made from the Color picture.
+  async paintThumb(c, name, adj = null) {
     const x = c.getContext('2d');
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { x.fillStyle = (i + j) % 2 ? '#8a9186' : '#4c524a'; x.fillRect(i * 13, j * 13, 13, 13); }
     if (!name) return;
-    try { x.drawImage(await textureSource(name, doc.assets), 0, 0, 52, 52); } catch { /* keep the checker */ }
+    try {
+      let src = await textureSource(name, doc.assets);
+      if (adj) { const img = await slotPixels(name, adj, doc.assets); src = document.createElement('canvas'); show(src, img); }
+      x.drawImage(src, 0, 0, 52, 52);
+    } catch { /* keep the checker */ }
   }
 }
 

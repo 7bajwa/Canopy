@@ -43,6 +43,13 @@ Tick each item when it works on the PC and the tablet.
 - [ ] **Children on the last iteration only** (Placement, with Iterations 2 or more).
 - [ ] **On parent surface** is on (also in the library plants).
 
+## Mesh and Growth
+
+- [ ] Mesh shapes have proper UVs: **Real size** keeps the texture the same size, so a longer, taller or scaled mesh repeats it instead of stretching; **Fit** lays it once over the shape. New UV section: Repeat every, Tile, Offset, Angle, Flip. Older files keep their old Mesh UVs (UV mapping: Old).
+- [ ] The entity editor works on Mesh copies (click a copy's body) and on Growth nodes (each grown plant is one entity to move, turn, scale or delete).
+- [ ] Growth trees run on energy: buds make it from light and it pays for new shoots, thicker wood and upkeep; branches that can't pay their way drop, so crowns hollow out and lower limbs shed naturally.
+- [ ] Growth: new **Energy and wood** settings (Shade tolerance, Energy to wood, Limb sag) with values per species; **Sun height** and **Sun direction** shade the far side so the tree grows toward the light; thickness comes from the leaves each limb fed; heavy old limbs bend under their weight. Growth builds much faster. Older files keep the earlier model (Model: simple).
+
 ## Modifiers
 
 - [ ] New spline modifier **Remove**: takes away a share of the lines (Remove %) and everything on them; add a curve to pick which ones, first to last.
@@ -73,11 +80,13 @@ Tick each item when it works on the PC and the tablet.
 - [ ] A thickness curve on Whole plant or along a parent thins each tube as a whole and keeps its taper.
 - [ ] A **Count** curve along a parent now reaches 0: where the curve is at 0, nothing is placed.
 - [ ] The curve editor opens on the level you last used for that value, and its ✕ closes it.
+- [ ] Curve graph: a tap or click adds a point only on or near the line; elsewhere it deselects, and dragging there pans. Two-finger pinch or pan never leaves a stray point.
+- [ ] Curve dropdowns open with a finger or pen on tablets; palm rejection blocks lists and sliders only while the pen is down or hovering.
 - [ ] Curves on a Spline placement run from its first point (0) to its last (1), not from Start to End.
 
 ## Touch and pen
 
-- [ ] UV editor: two fingers pan and pinch-zoom; one finger moves the box (or pans a cutout leaf). **Reset** puts Tile, Offset and Angle back.
+- [ ] UV editor: two fingers pan and pinch-zoom; one finger moves the box (or pans a cutout leaf). A turned box moves where it is dragged. **Reset** puts Tile, Offset and Angle back.
 - [ ] While a pen is in use, a finger or palm on a button, value or list does nothing (Settings › Navigation › Pen); hand gestures in the views still work.
 
 ## Cutout editor and trims
@@ -87,8 +96,8 @@ Tick each item when it works on the PC and the tablet.
 - [ ] The cutout editor updates by itself when the material's opacity map, channel or map settings change.
 - [ ] Cutouts sit with their base on the spline's start and their tip on its end; parts before the base or past the tip reach beyond the ends. Files that already have cutouts keep the old fit.
 - [ ] Auto detect and Make cutouts run in the background: a picture with no transparency no longer freezes Canopy (it becomes one mesh, with a note).
-- [ ] **Add trim**: a rectangle across the picture for stems and bark; shape it with Edit points, straighten it in the Texture Pack.
-- [ ] Spline UV tab › **Trims** (Off, Auto, Pick) and **Repeats along** U or V: around the tube fits the trim, along it repeats. Auto gives the trunk the biggest band.
+- [ ] **Add trim**: drag a box over the part of the picture for stems and bark, wide or tall; move it with Select, shape it with Edit points, straighten it in the Texture Pack.
+- [ ] Spline UV tab › **Trims** (Off, Auto, Pick) and **Repeats along** Auto, U or V: around the tube fits the trim, along it repeats. Auto: wide trims repeat along U, tall ones along V. Auto gives the trunk the biggest band.
 
 ## Texture Pack
 
@@ -115,6 +124,11 @@ Tick each item when it works on the PC and the tablet.
 - [ ] Picking several pictures in any slot puts each in its slot by its name, even with a size or extra word after it (rocks_nor_gl_4k, Leaf_01_4K_BaseColor, T_Leaf_D). Specular goes to Gloss.
 - [ ] A separate opacity picture without alpha reads its red channel. Channel and normal Strength moved into each map's ⚙ settings (old files keep their strength).
 - [ ] Normal settings: **Large, Medium and Small detail** from the color picture; **Edge** and **Puffiness** (was Roundness) take the shape from the Opacity map; the edge rim's shape has its own curve. Flip green turns Puffiness the other way.
+- [ ] Every map slot has a ✎ **Paint** button; the gradient switch moved into the Color ⚙ settings.
+- [ ] ✦ (make from Color) opens a window with a live preview. **Use** keeps the map made from the Color picture, following it when it changes; **Bake** draws it into a picture of its own. Its recipe shows in the map's ⚙ settings.
+- [ ] Painter: **Save** keeps it open and stores the layers, shapes and adjustments in the plant file; Paint reopens them editable. **Apply** saves and closes.
+- [ ] Painter: Edit (layers) and Adjust docks on the right and left edges open and close from their tabs. Hand tool (H), middle, right or Space drag, two fingers, and touchpad scroll move the view; the picture can't be lost off screen.
+- [ ] Painter brushes: softness, flow, spacing and smoothing; pen pressure for size, opacity, flow and softness with a curve; tips (round, square, leaf, grass blade, speckle, dots, or any picture); scatter, jitter, follow stroke; Blur, Smudge, Lighten and Darken modes.
 - [ ] **Paint** (the button next to Color, and in every map's ⚙): a painter to make or tweak a picture. Brush, eraser, fill, gradient, eyedropper with pen pressure; editable curve shapes (ellipse, box, freehand, pen, leaf) with fill and outline; box, round and lasso selections; layers with opacity and blend; per-layer remove lighting and color tweaks; undo and redo.
 
 ## File
@@ -131,6 +145,10 @@ Tick each item when it works on the PC and the tablet.
 - [ ] Render background **Scene** (the default) puts the 3D view's environment behind the render.
 - [ ] The ground grid stays sharp at any ground size, with brighter 1 m lines. The shadow behind the plant is off by default.
 - [ ] New plants start with 3 LODs; older plants keep their 4. After a Cards bake the LOD menu shows the cards as the last LOD.
+
+- [ ] The UV editor shows the node's material under the UVs (with its map settings, repeating past 0..1), with a material dropdown to change it, a map choice and a Show texture toggle.
+- [ ] Navigation panels have a grab handle at both ends, stay inside the view, and can no longer hide under the XYZ gizmo or toolbar. The 3D navigation panel lines up under the gizmo and the light, wind, scale and LOD buttons.
+- [ ] Colour picker: Hex, RGB and HSV boxes all shown at once, aligned; an eyedropper next to Hex picks a colour from anywhere on screen (on tablets, tap the colour).
 
 ## Stats
 

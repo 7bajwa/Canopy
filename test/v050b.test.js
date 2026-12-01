@@ -109,3 +109,19 @@ test('a tube maps into its material trim: around fits the band, along repeats', 
   assert.ok(lo >= 0.5 - 1e-6 && hi <= 0.75 + 1e-6, `V stays in the band: ${lo}..${hi}`);
   assert.ok(far > 1, 'U repeats along the tube');
 });
+
+test('a tall trim repeats along V on Auto; a picked direction still wins', () => {
+  const trim = { id: 't2', trim: true, enabled: true, outlinePx: [[40, 100], [60, 100], [60, 0], [40, 0]], mesh: { pts: [{ u: 0.4, v: 0 }, { u: 0.6, v: 0 }, { u: 0.6, v: 1 }, { u: 0.4, v: 1 }] } };
+  const mat = { id: 'm2', name: 'bark', color: '#ffffff', cutouts: [trim] };
+  const run = (tile) => {
+    const s = node('Spline', { length: 200, material: 'm2', uvTrim: 'auto', ...(tile ? { uvTrimTile: tile } : {}) });
+    const m = new Evaluator({ nodes: [s], links: [], groups: [], settings: { seed: 1 }, materials: [mat] }).run().meshes.find((x) => x.kind === 'bark');
+    let lo = 1; let hi = 0; let far = 0;
+    for (let i = 0; i < m.uv.length; i += 2) { lo = Math.min(lo, m.uv[i]); hi = Math.max(hi, m.uv[i]); far = Math.max(far, m.uv[i + 1]); }
+    return { lo, hi, far };
+  };
+  const a = run();
+  assert.ok(a.lo >= 0.4 - 1e-6 && a.hi <= 0.6 + 1e-6, `U stays in the trim: ${a.lo}..${a.hi}`);
+  assert.ok(a.far > 1, 'V repeats along the tube');
+  assert.ok(run('U').hi > 0.6 + 1e-3, 'U picked: the trim runs sideways');
+});

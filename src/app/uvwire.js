@@ -1,4 +1,5 @@
 // The UV editor's wireframe: a node's built UV triangles, and the map that previews a box edit on them before the rebuild.
+import { kindOfSlot, isPlain } from '../leaf/mapadjust.js';
 
 // UV triangles (u0 v0 u1 v1 u2 v2 each) of the meshes `keep` picks; past `max` triangles every n-th one is taken.
 export function uvTris(meshes, keep, max = 20000) {
@@ -29,4 +30,15 @@ export function boxMap([o, a, b], [o2, a2, b2]) {
     const s = (d0 * eB[1] - d1 * eB[0]) / det; const t = (eA[0] * d1 - eA[1] * d0) / det;
     return [o2[0] + fA[0] * s + fB[0] * t, o2[1] + fA[1] * s + fB[1] * t];
   };
+}
+
+// The maps a material can show under the UVs, and a slot's Map settings as slotPixels takes them (null when they change nothing),
+// built as the 3D view builds them.
+export const UV_MAPS = [['texture', 'Color'], ['normalMap', 'Normal'], ['roughMap', 'Roughness'], ['aoMap', 'AO'], ['sssMap', 'Subsurface'], ['opacityMap', 'Opacity'], ['dispMap', 'Displacement']];
+export const mapChoices = (m) => UV_MAPS.filter(([k]) => m?.[k]);
+export function slotAdj(m, slot) {
+  const a = m?.adjust?.[slot]; const kind = kindOfSlot(slot);
+  if (!a || isPlain(kind, a)) return null;
+  const normal = slot === 'normalMap';
+  return { kind, a, color: normal ? m.texture : null, ...(normal && m.opacityMap ? { mask: m.opacityMap, maskCh: m.opacityCh || 'A' } : {}) };
 }

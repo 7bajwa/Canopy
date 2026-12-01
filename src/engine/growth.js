@@ -11,9 +11,19 @@
 // Thickness follows the pipe model: each fork is as thick as its children together (r^n = Σ child r^n).
 // The light grid is centred on the base and leaning sums every brighter neighbour, so nothing favours one side.
 // The result is ordinary lines (one per axis, linked to their parents), so leaves, meshes and wind work as usual.
+// Shadows fall away from the sun (Sun height, Sun direction); straight down when it is overhead.
+// The energy model (growModel 'energy', new nodes; files from before keep 'simple', the steps above as they were):
+//   - Buds make energy from their light through a light-response curve: Shade tolerance lets shaded buds still make some.
+//   - The tree's energy splits each year into wood (Wood share) and new shoots; the shoot part is split up the tree
+//     as above (Leader strength is the apical control λ).
+//   - Wood: every node adds a ring as big as the energy made above it (pipe model by leaf area), so thickness comes from
+//     the foliage a limb has fed over the years; a shaded limb stays thin.
+//   - Self-pruning: a side branch whose energy is below the upkeep of its living wood (more for thicker wood) is shed.
+//   - Sag: at the end limbs bend down under the weight they carry, stiffer the thicker they are (r⁴).
 import { hash, norm, add, mul, sub, rotate, perpendicular, cross, dot, clamp, DEG } from './math.js';
 import { finishLine } from './line.js';
 import { makeShape } from './shapes.js';
+import { instScale } from './placement.js';
 
 export const GROWTH_DEFAULTS = {
   growYears: 18, internode: 30, budRadius: 0.5, pipeExp: 2.5, branchAngle: 45, phyllotaxis: 137.5, budsPerNode: 1,
@@ -21,7 +31,10 @@ export const GROWTH_DEFAULTS = {
   shedding: 0.25, verticalTrunk: 0.8, gravAngle: 70, gravInfluence: 0.25, photoInfluence: 0.4, favorUp: 0, favorSides: 0,
   growMax: 6000, cutTop: 0, cutSpread: 0, cutClear: 0, leafYears: 0,
   trunkThick: 0.65, leaderFade: 0, avoidMeshes: 1, lean: 0, leanDir: 0, droop: 0, shootMax: 6,
+  sunHeight: 90, sunDir: 0, shadeTol: 0.5, woodShare: 0.3, sag: 0.5,
 };
+// 'energy' or 'simple' (files from before the energy model; migrateGraph sets it).
+export const GROWTH_MODEL = 'energy';
 
 // Starting points per species (lengths in cm). Broadleaves have weak apical control (below 0.5) and many strong side
 // limbs, so the crown rounds or spreads; the pine keeps a strong leader and level whorls, so it stays a cone.
@@ -43,6 +56,19 @@ export const GROWTH_PRESETS = {
   // Wide and weeping: limbs rise, then long thin shoots hang down.
   Willow: { ...LIGHT, growYears: 22, internode: 30, budRadius: 0.25, pipeExp: 2.6, trunkThick: 0.6, branchAngle: 30, phyllotaxis: 137.5, budsPerNode: 1, angNoise: 0.3, growSpeed: 3.5, apical: 0.48, leaderFade: 0.8, decay: 0.95, shedding: 0.1, verticalTrunk: 0.7, gravAngle: 65, gravInfluence: 0.3, photoInfluence: 0.3, favorUp: 0.1, favorSides: 0.4, shadowSize: 7, cutClear: 220, droop: 1.5 },
 };
+// The energy model per species: birch, pine and willow are light-hungry pioneers, maple bears deep shade; willow and
+// birch put little into wood and grow fast and slender; willow's long shoots weep, oak's heavy limbs sag with age.
+// Wood share is touchy (it feeds back on itself year by year): small steps from 0.3.
+const ENERGY = {
+  Birch: { shadeTol: 0.2, woodShare: 0.25, sag: 0.4 },
+  Alder: { shadeTol: 0.3, woodShare: 0.25, sag: 0.3 },
+  Ash: { shadeTol: 0.4, woodShare: 0.3, sag: 0.3 },
+  Oak: { shadeTol: 0.35, woodShare: 0.3, sag: 0.8 },
+  Pine: { shadeTol: 0.15, woodShare: 0.3, sag: 0.5 },
+  Maple: { shadeTol: 0.8, woodShare: 0.3, sag: 0.4 },
+  Willow: { shadeTol: 0.2, woodShare: 0.2, sag: 1.2 },
+};
+for (const k in ENERGY) Object.assign(GROWTH_PRESETS[k], ENERGY[k]);
 
 const UP = [0, 1, 0];
 const num = (P, k) => { const v = +P[k]; return Number.isFinite(v) ? v : GROWTH_DEFAULTS[k]; };
@@ -63,6 +89,14 @@ export function simulateGrowth(P, seed, p0, d0, obstacles = []) {
   const lambda0 = clamp(g.apical, 0.01, 0.99);
   const maxNodes = clamp(Math.round(g.growMax), 100, 200000);
   const per = clamp(Math.round(g.budsPerNode), 1, 8);
+  const energy = (P.growModel ?? GROWTH_MODEL) === 'energy';
+  const wood = clamp(g.woodShare, 0, 0.9);
+  // Light response: full sun makes 1; shade-tolerant leaves make more of dim light (l^0.25 at most, l^1 at none).
+  const respond = energy ? (l) => l ** (1 - 0.75 * clamp(g.shadeTol, 0, 1)) : (l) => l;
+  // The shadow's shift per layer down, in cells, away from the sun (0 with the sun overhead).
+  const sunH = clamp(g.sunHeight, 15, 90) * DEG;
+  const shX = -Math.cos(g.sunDir * DEG) / Math.tan(sunH); const shZ = -Math.sin(g.sunDir * DEG) / Math.tan(sunH);
+  const stats = [];
   let rnd = 0;
   const rand = () => hash(seed, ++rnd, 51);
   const obs = g.avoidMeshes > 0 ? (obstacles || []).filter((o) => o?.inside) : [];
@@ -70,7 +104,7 @@ export function simulateGrowth(P, seed, p0, d0, obstacles = []) {
   // A steady push to one side (wind, a wall of light), when Lean is set.
   const leanV = [Math.cos(g.leanDir * DEG), 0, Math.sin(g.leanDir * DEG)];
   // A random start around the stem, so even two-ranked buds (180°) don't all face one way on every tree.
-  const nodes = [{ p: p0.slice(), d: norm(d0), parent: -1, main: -1, lats: [], order: 0, alive: true, buds: [], tip: true, Q: 0, sub: 0, count: 0, phase: rand() * 360, year: 0 }];
+  const nodes = [{ p: p0.slice(), d: norm(d0), parent: -1, main: -1, lats: [], order: 0, alive: true, buds: [], tip: true, Q: 0, sub: 0, count: 0, phase: rand() * 360, year: 0, acc: 0 }];
   // Cuts: nothing grows above Max height or beyond Max spread from the base; side branches start above Clear trunk.
   const cut = (p, order) => (g.cutTop > 0 && p[1] - p0[1] > g.cutTop) || (g.cutSpread > 0 && Math.hypot(p[0] - p0[0], p[2] - p0[2]) > g.cutSpread) || (order > 0 && g.cutClear > 0 && p[1] - p0[1] < g.cutClear);
 
@@ -94,7 +128,7 @@ export function simulateGrowth(P, seed, p0, d0, obstacles = []) {
   const roofed = (I, J, K) => {
     const k = key(I, J, K); let v = roof.get(k);
     // Darkest right under it, lighter farther down, never fully dark: light still comes in from the sides.
-    if (v === undefined) { v = 0; for (let q = 1; q <= qmax * 2 && !v; q++) if (isSolid(I, J + q, K)) v = 0.85 * (1 - (q - 1) / (qmax * 2)); roof.set(k, v); }
+    if (v === undefined) { v = 0; for (let q = 1; q <= qmax * 2 && !v; q++) if (isSolid(I - Math.round(q * shX), J + q, K - Math.round(q * shZ))) v = 0.85 * (1 - (q - 1) / (qmax * 2)); roof.set(k, v); }
     return v;
   };
 
@@ -105,21 +139,53 @@ export function simulateGrowth(P, seed, p0, d0, obstacles = []) {
     // Leader fade: a broadleaf's leader loses its lead as the tree ages, so the crown opens into limbs.
     const lambda = clamp(lambda0 - g.leaderFade * 0.06 * (year / years), 0.01, 0.99);
     // 1. Shadows, cast by every bud that can still grow.
-    const shade = new Map();
-    const cast = (p) => {
-      const [I, J, K] = cell(p);
-      for (let q = 0; q <= qmax; q++) {
-        const s = a * b ** -q;
-        for (let dx = -q; dx <= q; dx++) for (let dz = -q; dz <= q; dz++) {
-          const kk = key(I + dx, J - q, K + dz); shade.set(kk, (shade.get(kk) || 0) + s);
-        }
-      }
-    };
     // One shadow per node with a bud left (its buds sit together); a bud doesn't shade itself (the +a below).
-    for (const n of live) if (n.tip || n.buds.some((bd) => !bd.used)) cast(n.p);
+    // Each casts a·2^-q on the (2q+1)² cells q layers below it (shifted away from the sun). A cell's shadow is read
+    // back from per-layer prefix sums of the casting cells, a box sum per layer, instead of writing every shaded cell.
+    const src = [];
+    let i0 = Infinity; let i1 = -Infinity; let j0 = Infinity; let j1 = -Infinity; let k0 = Infinity; let k1 = -Infinity;
+    for (const n of live) {
+      if (!(n.tip || n.buds.some((bd) => !bd.used))) continue;
+      const c = cell(n.p); src.push(c);
+      i0 = Math.min(i0, c[0]); i1 = Math.max(i1, c[0]); j0 = Math.min(j0, c[1]); j1 = Math.max(j1, c[1]); k0 = Math.min(k0, c[2]); k1 = Math.max(k1, c[2]);
+    }
+    const SW = i1 - i0 + 2; const SD = k1 - k0 + 2; const H = j1 - j0 + 1;
+    // A simple-model file with an uneven Shadow strength sums in the old order (below), so it comes out exactly as before.
+    const slow = !energy && !Number.isInteger(a * 1024);
+    const pre = new Float64Array(src.length && !slow ? H * SW * SD : 0);
+    if (pre.length) for (const [I, J, K] of src) pre[((J - j0) * SW + I - i0 + 1) * SD + K - k0 + 1] += 1;
+    if (pre.length) for (let j = 0; j < H; j++) for (let x = 1; x < SW; x++) for (let z = 1; z < SD; z++) {
+      const o = (j * SW + x) * SD + z; pre[o] += pre[o - SD] + pre[o - 1] - pre[o - SD - 1];
+    }
+    const boxSum = (j, xa, xb, za, zb) => {
+      xa = Math.max(xa, 0); xb = Math.min(xb, SW - 2); za = Math.max(za, 0); zb = Math.min(zb, SD - 2);
+      if (xa > xb || za > zb) return 0;
+      const r = j * SW;
+      return pre[(r + xb + 1) * SD + zb + 1] - pre[(r + xa) * SD + zb + 1] - pre[(r + xb + 1) * SD + za] + pre[(r + xa) * SD + za];
+    };
+    const shade = new Map();
+    if (slow) {
+      for (const [I, J, K] of src) for (let q = 0; q <= qmax; q++) {
+        const s = a * b ** -q; const ci = I + Math.round(q * shX); const ck = K + Math.round(q * shZ);
+        for (let dx = -q; dx <= q; dx++) for (let dz = -q; dz <= q; dz++) { const kk = key(ci + dx, J - q, ck + dz); shade.set(kk, (shade.get(kk) || 0) + s); }
+      }
+    }
+    const shadowAt = (I, J, K) => {
+      const kk = key(I, J, K); let s = shade.get(kk);
+      if (s !== undefined || pre.length === 0) return s || 0;
+      s = 0;
+      for (let q = 0; q <= qmax; q++) {
+        const j = J + q - j0; if (j < 0) continue; if (j >= H) break;
+        const ci = I - Math.round(q * shX) - i0; const ck = K - Math.round(q * shZ) - k0;
+        const cnt = boxSum(j, ci - q, ci + q, ck - q, ck + q);
+        if (cnt) s += a * b ** -q * cnt;
+      }
+      shade.set(kk, s);
+      return s;
+    };
     // Full light is two shadows' worth, so a bud under one layer of leaves still gets some (0..1 after scaling).
     const C = 2 * Math.max(a, 1e-6);
-    const shadeOf = (I, J, K) => (shade.get(key(I, J, K)) || 0) + (obs.length ? (isSolid(I, J, K) ? C + a : roofed(I, J, K) * (C + a)) : 0);
+    const shadeOf = (I, J, K) => shadowAt(I, J, K) + (obs.length ? (isSolid(I, J, K) ? C + a : roofed(I, J, K) * (C + a)) : 0);
     const lightAt = (p) => { const [I, J, K] = cell(p); return clamp((C - shadeOf(I, J, K) + a) / C, 0, 1); };
     // Toward the light: every neighbouring cell ahead pulls by how much brighter it is than the average, so in even
     // light the pull is zero and the shoot keeps its heading.
@@ -138,7 +204,7 @@ export function simulateGrowth(P, seed, p0, d0, obstacles = []) {
     };
     // A bud feels the light half a step out the way it points, not inside its own branch.
     const budQ = (p, d) => {
-      const q = 1 + (lightAt(add(p, mul(d, L * 0.5))) - 1) * clamp(g.lightInfluence, 0, 1);
+      const q = 1 + (respond(lightAt(add(p, mul(d, L * 0.5)))) - 1) * clamp(g.lightInfluence, 0, 1);
       const up = dot(d, UP);
       return Math.max(0, q * (1 + g.favorUp * up + g.favorSides * (1 - Math.abs(up))));
     };
@@ -147,35 +213,54 @@ export function simulateGrowth(P, seed, p0, d0, obstacles = []) {
       n.tQ = n.tip ? budQ(n.p, n.d) : 0;
       for (const bd of n.buds) bd.Q = bd.used ? 0 : budQ(n.p, bd.d);
       n.sub = 0; n.count = 1;
+      // Upkeep of a node's living wood: its bark, so it grows with the radius.
+      if (energy) n.cost = (1 + n.acc) ** (1 / g.pipeExp);
     }
     for (let i = nodes.length - 1; i >= 0; i--) {
       const n = nodes[i]; if (!n.alive) continue;
       n.Qm = n.tip ? n.tQ : n.main >= 0 && nodes[n.main].alive ? nodes[n.main].sub : 0;
       n.Ql = n.buds.reduce((s, bd) => s + bd.Q, 0) + n.lats.reduce((s, c) => s + (nodes[c].alive ? nodes[c].sub : 0), 0);
       n.sub = n.Qm + n.Ql;
-      if (n.parent >= 0) nodes[n.parent].count += n.count;
+      if (n.parent >= 0) { nodes[n.parent].count += n.count; if (energy) nodes[n.parent].cost += n.cost; }
     }
-    // 5. Shedding (from the third year): side branches whose light per node is too low drop off.
+    // 5. Shedding (from the third year): side branches whose light per node is too low drop off; with energy, those
+    // that make less than their wood costs to keep.
     if (year >= 2 && g.shedding > 0) {
       for (const n of live) {
         if (!n.lat) continue;
-        if (n.sub / Math.max(1, n.count) < g.shedding * 0.5) killFrom(nodes, n);
+        if (energy ? n.sub < g.shedding * 0.5 * n.cost : n.sub / Math.max(1, n.count) < g.shedding * 0.5) killFrom(nodes, n, year);
       }
     }
-    // 3. Energy from the root up, split at every fork.
-    const v = new Map(); v.set(0, g.growSpeed * nodes[0].sub);
+    // 3. Energy from the root up, split at every fork. With energy, a share goes to wood first: a ring on every node
+    // as big as the energy made above it (Wood share 0.3 gives the shoots what the simple model does).
+    const made = nodes[0].sub;
+    let shoots = g.growSpeed * made;
+    const st = { year, made, wood: 0, shoots: 0, toBuds: 0, lost: 0 };
+    if (energy) {
+      const all = shoots / 0.7; shoots = all * (1 - wood); st.wood = all * wood;
+      // More to wood: thicker rings (the radius grows about in step with Wood share), less to shoots.
+      const ring = 0.1 * (wood / 0.3) ** g.pipeExp;
+      for (const n of live) if (n.alive) n.acc += ring * n.sub;
+    }
+    st.shoots = shoots;
+    const v = new Map(); v.set(0, shoots);
     const grow = [];
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i]; if (!n.alive) continue;
       const vin = v.get(i) || 0;
       const den = lambda * n.Qm + (1 - lambda) * n.Ql;
-      if (den <= 0 || vin <= 0) continue;
-      const vm = (vin * lambda * n.Qm) / den; const vl = ((vin * (1 - lambda) * n.Ql) / den) * g.decay;
-      if (n.tip) grow.push({ from: i, d: n.d, v: vm, axis: true });
+      if (den <= 0 || vin <= 0) { st.lost += vin; continue; }
+      const vm = (vin * lambda * n.Qm) / den; const raw = (vin * (1 - lambda) * n.Ql) / den; const vl = raw * g.decay;
+      st.lost += raw - vl;
+      if (n.tip) { grow.push({ from: i, d: n.d, v: vm, axis: true }); st.toBuds += vm; }
       else if (n.main >= 0) v.set(n.main, (v.get(n.main) || 0) + vm);
-      for (const bd of n.buds) if (!bd.used && bd.Q > 0) grow.push({ from: i, d: bd.d, v: (vl * bd.Q) / n.Ql, bud: bd });
-      for (const c of n.lats) if (nodes[c].alive) v.set(c, (v.get(c) || 0) + (vl * nodes[c].sub) / n.Ql);
+      for (const bd of n.buds) if (!bd.used && bd.Q > 0) { const e = (vl * bd.Q) / n.Ql; grow.push({ from: i, d: bd.d, v: e, bud: bd }); st.toBuds += e; }
+      for (const c of n.lats) {
+        const e = (vl * nodes[c].sub) / n.Ql;
+        if (nodes[c].alive) v.set(c, (v.get(c) || 0) + e); else if (nodes[c].shed === year && n.Ql > 0) st.lost += e;
+      }
     }
+    stats.push(st);
     // 4. Shoots.
     for (const s of grow) {
       const order = nodes[s.from].order + (s.axis ? 0 : 1);
@@ -212,7 +297,7 @@ export function simulateGrowth(P, seed, p0, d0, obstacles = []) {
         }
         if (p[1] < p0[1] - L || cut(p, order)) break;
         const idx = nodes.length;
-        const n = { p, d: nd, parent: at, main: -1, lats: [], order, alive: true, buds: [], tip: true, phase: from.phase + g.phyllotaxis, Q: 0, sub: 0, count: 0, year };
+        const n = { p, d: nd, parent: at, main: -1, lats: [], order, alive: true, buds: [], tip: true, phase: from.phase + g.phyllotaxis, Q: 0, sub: 0, count: 0, year, acc: 0 };
         nodes.push(n); budget--;
         if (first && !s.axis) { from.lats.push(idx); n.lat = true; }
         else { from.main = idx; from.tip = false; }
@@ -227,18 +312,53 @@ export function simulateGrowth(P, seed, p0, d0, obstacles = []) {
   for (let i = nodes.length - 1; i >= 0; i--) {
     const n = nodes[i]; if (!n.alive) continue;
     const kids = [n.main, ...n.lats].filter((c) => c >= 0 && nodes[c].alive);
-    n.pr = kids.length ? kids.reduce((s, c) => s + nodes[c].pr ** g.pipeExp, 0) ** (1 / g.pipeExp) : g.budRadius;
+    // With energy: the rings it laid down, from the energy made above it each year.
+    n.pr = energy ? g.budRadius * (1 + n.acc) ** (1 / g.pipeExp) : kids.length ? kids.reduce((s, c) => s + nodes[c].pr ** g.pipeExp, 0) ** (1 / g.pipeExp) : g.budRadius;
   }
   const k = Math.max(0, g.trunkThick);
   for (const n of nodes) if (n.alive) n.r = g.budRadius + (n.pr - g.budRadius) * k;
+  if (energy && g.sag > 0) sagLimbs(nodes, g.sag, L, g.budRadius, years, (p, o) => p[1] < p0[1] || cut(p, o) || (obs.length > 0 && blockedAt(p)));
+  if (energy) nodes.energy = stats;
   return nodes;
 }
 
-function killFrom(nodes, n) {
+// Limbs bend down under the weight beyond them (r² per step) times its reach out from the fork, stiffer by r⁴. Wood
+// creeps: a step bends at a steady rate over the years since it grew, and turns everything beyond it, but shoots that
+// grew later started out upright, so a step only takes the bend its parents made since it was born: old limbs sag, the
+// young tips still point up. The trunk stays put. Scale-free: radii in twig widths, reach in steps.
+function sagLimbs(nodes, sag, L, rb, years, blocked) {
+  const N = nodes.length;
+  const M = new Float64Array(N); const S = new Float64Array(N * 3); const K = new Float64Array(N);
+  for (let i = N - 1; i >= 0; i--) {
+    const n = nodes[i]; if (!n.alive) continue;
+    const m = (n.r / rb) ** 2;
+    M[i] += m; for (let a = 0; a < 3; a++) S[i * 3 + a] += m * n.p[a];
+    if (n.parent >= 0) { M[n.parent] += M[i]; for (let a = 0; a < 3; a++) S[n.parent * 3 + a] += S[i * 3 + a]; }
+  }
+  const np = nodes.map((n) => n.p);
+  for (let i = 1; i < N; i++) {
+    const n = nodes[i]; if (!n.alive) continue;
+    const par = nodes[n.parent]; const base = np[n.parent];
+    const seg = sub(n.p, par.p);
+    if (n.order === 0) { np[i] = add(base, seg); continue; }
+    const arm = Math.hypot(S[i * 3] / M[i] - par.p[0], S[i * 3 + 2] / M[i] - par.p[2]) / L;
+    K[i] = K[n.parent] + Math.min(0.2, sag * 0.0012 * M[i] * arm / (n.r / rb) ** 4);
+    const T = K[i] * (years - n.year) / years;
+    const ax = cross(seg, [0, -1, 0]); const al = Math.hypot(...ax);
+    // Never past straight down.
+    const toDown = Math.acos(clamp(-seg[1] / Math.max(1e-9, Math.hypot(...seg)), -1, 1));
+    let p = al > 1e-9 ? add(base, rotate(seg, mul(ax, 1 / al), Math.min(T, toDown))) : add(base, seg);
+    if (blocked(p, n.order)) { K[i] = 0; p = add(base, seg); if (blocked(p, n.order)) p = n.p; }
+    np[i] = p;
+  }
+  nodes.forEach((n, i) => { n.p = np[i]; });
+}
+
+function killFrom(nodes, n, year) {
   const stack = [n];
   while (stack.length) {
     const m = stack.pop(); if (!m.alive) continue;
-    m.alive = false;
+    m.alive = false; m.shed = year;
     for (const c of [m.main, ...m.lats]) if (c >= 0) stack.push(nodes[c]);
   }
 }
@@ -274,7 +394,10 @@ export function growthLines(ev, node, spawns, srcChain) {
   const obstacles = sceneObstacles(ev);
   if (shape?.inside && !obstacles.includes(shape)) obstacles.push(shape);
   spawns.forEach((sp, si) => {
+    // Entity editor (params.inst, placement.js): a deleted plant grows nothing, a scaled one scales whole.
+    if (sp.gone) return;
     const nodes = simulateGrowth(P, (seed + si * 977) | 0, sp.p, sp.d, obstacles);
+    if (sp.instXf) instScale(nodes, sp.p, sp.instXf);
     const build = (startIdx, fork, parentLine, parentS, level) => {
       const chain = fork ? [fork] : [];
       for (let i = startIdx; i >= 0 && nodes[i].alive; i = nodes[i].main) chain.push(nodes[i]);

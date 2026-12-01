@@ -678,6 +678,7 @@ export class Evaluator {
       else if (b.type === 'StandardLeaves') buildStandardLeaves(this, buf, job, visible);
       else if (b.type === 'InstancedGeometry') buildInstances(this, buf, job, visible);
       const m = buf.finish(b, job.comps);
+      if (m && buf.copies) m.copies = Int32Array.from(buf.copies);
       if (m) {
         if (b.params.globalMods?.length) shapeAll(m, b.params.globalMods);
         applyMeshMods(m, b.params.meshMods, this.images, this.treeCenter, b.params);

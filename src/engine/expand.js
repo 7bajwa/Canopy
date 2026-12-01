@@ -203,7 +203,8 @@ function expandMesh(graph, n, parentKind, nodes, links, opts = {}) {
   const obj = bakeShape({ ...n.params, mods: local, pos: [0, 0, 0], rot: [0, 0, 0], scl: [1, 1, 1], ...(keep < 1 ? { segments: Math.max(3, Math.round((+n.params.segments || 16) * keep)) } : {}) });
   const globalMods = (P0.mods || []).filter((m) => m.on !== false && m.params?.space === 'all together');
   nodes.push(makeNode(buildId, 'InstancedGeometry', n.on, { ...surfaceOf(graph, n, parts, 'tube').m, position: 0, scale: 100, randomScale: 0, owned: true, globalMods, cropUnder: !!P0.cropUnder }));
-  nodes.push(makeNode(elId, 'InstancedElement', n.on, { shape: 'imported', obj, size: 100, color: '#ffffff', rate: 100 }));
+  const uvMap = Object.fromEntries(['uvMap', 'uvSize', 'tileU', 'tileV', 'offsetU', 'offsetV', 'uvAngle', 'flipU', 'flipV'].map((k) => [k, P0[k]]));
+  nodes.push(makeNode(elId, 'InstancedElement', n.on, { shape: 'imported', obj, size: 100, color: '#ffffff', rate: 100, uvMap }));
   links.push(
     { id: `${buildId}:in`, from: pathId, fromSock: 'mesh', to: buildId, toSock: 'in' },
     { id: `${elId}:out`, from: elId, fromSock: 'out', to: buildId, toSock: 'elements' },

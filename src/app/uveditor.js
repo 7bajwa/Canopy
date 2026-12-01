@@ -2,13 +2,13 @@
 // Drag inside the box to move it (Offset), its corner dot to scale it (Tile), the dot past its U edge to turn it
 // (Angle). Cutout leaves show their meshes on the picture; those are shaped in the cutout editor.
 import { doc, on, changed, commit, primary } from './doc.js';
-import { el, numberField } from './fields.js';
+import { el, numberField, checkField } from './fields.js';
 import { floatPanel } from './floatpanel.js';
-import { textureSource } from './textures.js';
+import { textureSource, slotPixels } from './textures.js';
 import { meshKinds } from '../engine/expand.js';
 import { tubeUv, tubeMatKey, remapTubeUv } from './pack.js';
 import { snapBar, snapOn, snapTo, TURN_STEP, SCALE_STEP } from './snap.js';
-import { uvTris, boxMap } from './uvwire.js';
+import { uvTris, boxMap, mapChoices, slotAdj } from './uvwire.js';
 import { defaultParams } from '../graph/schema.js';
 
 const FIELDS = [['tileU', 'Tile U'], ['tileV', 'Tile V'], ['offsetU', 'Offset U'], ['offsetV', 'Offset V'], ['uvAngle', 'Angle', '°']];
@@ -27,6 +27,8 @@ function checker() {
 
 export function makeUvEditor({ editCutouts }) {
   let panel; let canvas; let info; let fieldBox; let node = null; let mat = null; let img = null;
+  // What sits under the UVs: the material's picture (which map of it), or the plain checker.
+  let showTex = true; let slot = 'texture';
   let view = { x: 0, y: 0, k: 200 }; let drag = null; let size = [340, 300];
   // The node's built UV triangles, and its params when they were built (edits since are previewed on them).
   let wire = new Float32Array(0); let builtP = null; let sentP = null; let sentNode = null;
@@ -41,6 +43,12 @@ export function makeUvEditor({ editCutouts }) {
   // Without a material carrying cutouts the leaf is a plain card, so it gets the box too.
   const cutLeaf = () => kinds().includes('cutout') && !kinds().includes('tube') && !!(mat?.cutouts?.length || node.params.cutouts?.length);
   const boxed = () => !cutLeaf() && kinds().length > 0;
+  // The offsets that move the box by d on the picture: offsets apply before the angle, so they are solved through it.
+  const shiftUv = (P, d) => {
+    const f = (x, y) => F(0, 0, { ...P, offsetU: (+P.offsetU || 0) + x, offsetV: (+P.offsetV || 0) + y });
+    const o = f(0, 0); const ex = sub(f(1, 0), o); const ey = sub(f(0, 1), o); const det = ex[0] * ey[1] - ex[1] * ey[0] || 1;
+    return { offsetU: (+P.offsetU || 0) + (d[0] * ey[1] - d[1] * ey[0]) / det, offsetV: (+P.offsetV || 0) + (ex[0] * d[1] - ex[1] * d[0]) / det };
+  };
   const turnDot = (q) => { const e = sub(q[1], q[0]); return [q[1][0] + e[0] * 0.2, q[1][1] + e[1] * 0.2]; };
 
   // A tube beside leaves with its own material shows only its own UVs over its picture.
@@ -137,19 +145,55 @@ export function makeUvEditor({ editCutouts }) {
   async function load(n = primary()) {
     node = n && n.params?.tileU !== undefined ? n : null;
     mat = null; img = null; wire = new Float32Array(0); builtP = null;
-    if (!node) { info.textContent = 'Pick a Spline or Mesh node to see its UVs.'; fillFields(); draw(); return; }
-    const key = kinds().includes('tube') ? tubeMatKey(node.params) : 'material';
+    if (!node) { info.textContent = 'Pick a Spline or Mesh node to see its UVs.'; matPick.replaceChildren(); mapPick.replaceChildren(); fillFields(); draw(); return; }
+    const key = matKey(); matId = node.params[key];
     mat = (doc.graph.materials || []).find((m) => m.id === node.params[key]) || null;
-    info.textContent = `${node.name || 'Node'}${mat ? ` · ${mat.name}` : ' · no material'}`;
+    info.textContent = `${node.name || 'Node'}${mat ? '' : ' · no material'}`;
     cutBtn.hidden = !(kinds().includes('cutout') && mat);
     readWire(doc.result, { ...node.params });
     fillFields(); fit(); draw();
-    const want = node;
-    const pic = mat?.texture ? await textureSource(mat.texture, doc.assets).catch(() => null) : null;
-    if (want === node) { img = pic; draw(); }
+    await repaint();
   }
 
-  let cutBtn; let snaps; let hint;
+  // Loads the picture again (a map or the toggle changed, or the material's map or its settings), keeping the view.
+  let picKey = ''; let matId;
+  async function repaint() {
+    fillPicks();
+    const want = node; picKey = lookKey();
+    const pic = await picture().catch(() => null);
+    if (want === node) { img = pic; draw(); }
+  }
+  const lookKey = () => JSON.stringify([showTex, slot, mat?.[slot], mat?.adjust?.[slot], slot === 'normalMap' && [mat?.texture, mat?.opacityMap, mat?.opacityCh]]);
+
+  // Tubes read their own material slot; everything else `material`.
+  const matKey = () => (kinds().includes('tube') ? tubeMatKey(node.params) : 'material');
+  // The chosen map of the material with its Map settings worked in, as the 3D view shows it.
+  async function picture() {
+    const name = showTex && mat?.[slot];
+    if (!name) return null;
+    const adj = slotAdj(mat, slot);
+    if (!adj) return textureSource(name, doc.assets);
+    const px = await slotPixels(name, adj, doc.assets);
+    if (!px) return null;
+    const c = document.createElement('canvas'); c.width = px.width; c.height = px.height; c.getContext('2d').putImageData(px, 0, 0);
+    return c;
+  }
+
+  function fillPicks() {
+    matPick.replaceChildren();
+    const mats = doc.graph.materials || [];
+    if (!mat) { const o = el('option', '', 'No material'); o.value = ''; matPick.append(o); }
+    for (const m of mats) { const o = el('option', '', m.name || m.id); o.value = m.id; matPick.append(o); }
+    matPick.value = mat?.id || '';
+    const maps = mapChoices(mat);
+    if (!maps.some(([k]) => k === slot)) slot = 'texture';
+    mapPick.replaceChildren();
+    for (const [k, l] of maps.length ? maps : [['texture', 'Color']]) { const o = el('option', '', l); o.value = k; mapPick.append(o); }
+    mapPick.value = slot;
+    mapPick.disabled = !maps.length || !showTex;
+  }
+
+  let cutBtn; let snaps; let hint; let matPick; let mapPick;
   function build() {
     panel = floatPanel('uv-editor', 'UV editor', { width: 372 });
     info = el('p', 'hint', '');
@@ -169,10 +213,20 @@ export function makeUvEditor({ editCutouts }) {
       apply(Object.fromEntries(FIELDS.map(([k]) => [k, d[k] ?? (k.startsWith('tile') ? 1 : 0)])), false); commit(); fillFields(); fit(); draw();
     });
     bar.append(fitBtn, resetBtn, cutBtn, snaps);
+    // The node's material, changeable here (one undo step), and which of its maps shows under the UVs.
+    const look = el('div', '');
+    look.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap';
+    matPick = el('select'); matPick.setAttribute('aria-label', 'Material'); matPick.title = "The node's material";
+    matPick.addEventListener('change', () => { if (!node || !matPick.value) return; apply({ [matKey()]: matPick.value }, false); commit(); load(node); });
+    mapPick = el('select'); mapPick.setAttribute('aria-label', 'Map'); mapPick.title = 'Which map of the material shows under the UVs';
+    mapPick.addEventListener('change', () => { slot = mapPick.value; if (node) repaint(); });
+    const texBox = checkField('Show texture', showTex, (v) => { showTex = v; if (node) repaint(); });
+    texBox.title = "Show the material's picture under the UVs, or a plain checker";
+    look.append(matPick, mapPick, texBox);
     fieldBox = el('div', '');
     fieldBox.style.cssText = 'display:flex;flex-direction:column;gap:6px';
     hint = el('p', 'hint', 'Drag inside the box to move it, its corner dot to scale it, the dot past its edge to turn it. Right-drag or two fingers pan; the wheel or a pinch zooms.');
-    panel.body.append(info, canvas, bar, fieldBox, hint);
+    panel.body.append(info, look, canvas, bar, fieldBox, hint);
     const at = (e) => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     // Fingers on the canvas: one edits (or pans when there is no box), two pan and pinch-zoom.
@@ -211,7 +265,7 @@ export function makeUvEditor({ editCutouts }) {
       }
       if (drag.pan) { view.x += s[0] - drag.pan[0]; view.y += s[1] - drag.pan[1]; drag.pan = s; draw(); return; }
       const by = (v) => (snapOn('uv', 'move', e) ? snapTo(v, UV_STEP) : v);
-      if (drag.move) apply({ offsetU: by((+P.offsetU || 0) + u[0] - drag.u0[0]), offsetV: by((+P.offsetV || 0) + u[1] - drag.u0[1]) });
+      if (drag.move) apply(shiftUv(P, [by(u[0] - drag.u0[0]), by(u[1] - drag.u0[1])]));
       else if (drag.turn) {
         // Turned about the box's middle, so it spins in place.
         const a = Math.atan2(...sub(u, drag.m).reverse()) - drag.a0; const da = snapOn('uv', 'turn', e) ? snapTo(a, TURN_STEP) : a; const cs = Math.cos(da); const sn = Math.sin(da); const { m } = drag;
@@ -255,6 +309,9 @@ export function makeUvEditor({ editCutouts }) {
     on('graph', () => {
       if (!panel.isOpen() || drag || self) return;
       if (node && !doc.graph.nodes.includes(node)) { load(); return; }
+      // Its material switched elsewhere, or that material's map or Map settings were edited.
+      if (node && node.params[matKey()] !== matId) { load(node); return; }
+      if (node && lookKey() !== picKey) repaint();
       if (!panel.root.contains(document.activeElement)) fillFields();
       draw();
     });

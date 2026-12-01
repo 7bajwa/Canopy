@@ -459,7 +459,8 @@ export function attachInput(stage, graph, view, ui) {
           break;
         }
         if (!g.moved) {
-          const hit = view.pick(p.x, p.y);
+          // With the entity editor on, a Mesh copy's body picks that copy (its lines are too short to hit).
+          const hit = (ui.gizmo?.on && view.pickCopy(p.x, p.y)) || view.pick(p.x, p.y);
           ui.gizmo?.picked(hit, e.shiftKey);
           if (hit) { select([hit.nodeId], e.shiftKey ? 'add' : 'set'); graph.invalidate(); } else if (!e.shiftKey) select([]);
         }

@@ -377,13 +377,15 @@ function uvConfig(comps) {
   };
 }
 
-// Trims: around the tube fits the trim once, along it repeats the way the trim runs across the picture.
+// Trims: around the tube fits the trim once, along it repeats the way the trim runs across the picture
+// (Auto: wide trims along U, tall ones along V).
 function trimOf(P) {
   const boxes = P?.trims || [];
   if (!P?.uvTrim || P.uvTrim === 'off' || !boxes.length) return {};
-  const alongU = P.uvTrimTile !== 'V';
-  const size = (b) => (alongU ? b.v1 - b.v0 : b.u1 - b.u0);
-  return { fixU: true, flipU: false, offU: 0, angle: 0, trim: { alongU, pick: P.uvTrim === 'pick' ? Math.max(1, +P.uvTrimPick || 1) : 0, boxes: [...boxes].sort((a, b) => size(b) - size(a)), order: boxes } };
+  const mode = P.uvTrimTile || 'auto';
+  const all = boxes.map((b) => ({ ...b, alongU: mode === 'auto' ? b.wide !== false : mode !== 'V' }));
+  const size = (b) => (b.alongU ? b.v1 - b.v0 : b.u1 - b.u0);
+  return { fixU: true, flipU: false, offU: 0, angle: 0, trim: { pick: P.uvTrim === 'pick' ? Math.max(1, +P.uvTrimPick || 1) : 0, boxes: [...all].sort((a, b) => size(b) - size(a)), order: all } };
 }
 
 // Moves a line's tube UVs (u around 0..1, v along) into its trim. Auto: the trunk takes the biggest band, each
@@ -392,7 +394,7 @@ export function trimUv(uv, from, to, trim, level) {
   const b = trim.pick ? trim.order[Math.min(trim.order.length, trim.pick) - 1] : trim.boxes[Math.min(trim.boxes.length - 1, Math.max(0, level | 0))];
   for (let i = from; i < to; i++) {
     const a = Math.min(1, Math.max(0, uv[i * 2])); const v = uv[i * 2 + 1];
-    if (trim.alongU) { uv[i * 2] = v; uv[i * 2 + 1] = b.v0 + a * (b.v1 - b.v0); } else { uv[i * 2] = b.u0 + a * (b.u1 - b.u0); uv[i * 2 + 1] = v; }
+    if (b.alongU) { uv[i * 2] = v; uv[i * 2 + 1] = b.v0 + a * (b.v1 - b.v0); } else { uv[i * 2] = b.u0 + a * (b.u1 - b.u0); uv[i * 2 + 1] = v; }
   }
 }
 

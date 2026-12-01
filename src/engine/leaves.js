@@ -3,6 +3,7 @@ import { hash, DEG, clamp, bakeCurve, sampleCurve, hexToRgb, norm, sub } from '.
 import { sampleLine, newSample, tOf } from './line.js';
 import { windWeight } from './wind.js';
 import { rotateUv } from './tube.js';
+import { meshUvs } from './primitive.js';
 
 const POLYGONS = {
   rectangle: [[-1, 0], [1, 0], [1, 1], [-1, 1]],
@@ -557,7 +558,7 @@ export function buildStandardLeaves(ev, buf, job, lines) {
 function primitive(shape, obj) {
   if (shape === 'imported' && obj?.v?.length) {
     const scale = 0.01;
-    return { v: obj.v.map((x) => x * scale), idx: obj.idx, n: obj.n, uv: obj.uv };
+    return { v: obj.v.map((x) => x * scale), idx: obj.idx, n: obj.n, uv: obj.uv, uf: obj.uf, uc: obj.uc?.map((x) => x * scale), ax: obj.ax };
   }
   if (shape === 'box') {
     const v = [-1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1].map((x) => x / 2);
@@ -660,6 +661,11 @@ export function buildInstances(ev, buf, job, lines) {
       // Stiff: a copy swings whole around where it attaches.
       buf.wind[k] = line.windIndex; buf.wind[k + 1] = 1; buf.wind[k + 2] = 0;
     }
+    // A Mesh node's own UV settings (expand.js) replace the ones above; files from before keep them (uvMap 'old').
+    const um = el.n.params.uvMap;
+    if (um && um.uvMap !== 'old') meshUvs(buf.uv, base, el.mesh, um, scale, line.xf?.k);
+    // Where each copy's points start, with its entity key, so a click on its body picks it (viewport.pickCopy).
+    (buf.copies ||= []).push(base, line.inst || 0);
     for (let i = 0; i < idx.length; i += 3) buf.tri(base + idx[i], base + idx[i + 1], base + idx[i + 2]);
   }
 }

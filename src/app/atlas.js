@@ -126,6 +126,7 @@ const HINT = {
   shape3d: 'Drag a point to move it in 3D; drag anywhere else to turn the view, scroll to zoom. With Preserve UVs on, the texture stretches with the shape; off, the point moves on the picture too.',
   select: 'Tap a mesh to pick it. Drag it, or its middle dot, to move it; drag the dot on its ring to turn and scale it. Its name (tap to rename), copy, delete and meshing sit around it.',
   edit: 'Drag a point to move it. Drag across the mesh (or Shift-drag anywhere) to box-pick points, Shift-click to add one; drag a picked point to move them all. Click an edge or inside the picked mesh to add a point, double-click or right-click one to remove it. The red arrow is the pivot and the way the leaf points; on a detected leaf, moving it lays the middle points again.',
+  trim: 'Drag a box over the part of the picture stems and bark should use: wide for a band that repeats sideways, tall for one that repeats upward. Move or reshape it later with Select and Edit points.',
   add: 'Drag from where the stem meets the leaf to its tip. A simple leaf shape appears around the line; then move its points to fit the picture.',
   hole: 'Cut a hole in the picked mesh: click around the empty space, then click the first point (or double-click, or press Enter) to close it. Escape drops it.',
   sprout: 'Click on the picked mesh to add a sprout of the level picked above, and drag to aim it. Drag a point to move it or its arrow tip to aim it. Right-click or hold a point to change its level; double-click removes it. Children with Sprouts placement grow from these.',
@@ -170,7 +171,7 @@ export class AtlasEditor {
     open.after(redo);
     root.querySelector('[data-fit]').before(snapBar('cut', ['move', 'turn', 'scale'], () => this.draw()), el('span', 'atlas-sep'));
     root.querySelector('[data-detect]').addEventListener('click', () => this.runDetect());
-    root.querySelector('[data-trim]')?.addEventListener('click', () => this.addTrim());
+    root.querySelector('[data-trim]')?.addEventListener('click', () => this.setTool('trim'));
     root.querySelector('[data-create]').addEventListener('click', () => this.createFromPreview());
     root.querySelector('[data-clear]').addEventListener('click', () => this.clearAll());
     const undoBtn = el('button', 'mini icon'); undoBtn.title = 'Undo (Ctrl+Z)'; undoBtn.setAttribute('aria-label', 'Undo');
@@ -286,6 +287,7 @@ export class AtlasEditor {
     this.sproutBar.hidden = tool !== 'sprout';
     if (tool === 'sprout') this.fillSprouts();
     for (const b of this.root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === tool);
+    this.root.querySelector('[data-trim]')?.setAttribute('aria-pressed', tool === 'trim');
     this.hint.textContent = HINT[tool];
     this.draw();
   }
@@ -735,14 +737,15 @@ export class AtlasEditor {
     this.addMesh(leafFromLine([cx, cy + L / 2], [cx, cy - L / 2]));
   }
 
-  // A trim across the whole width of the picture, an eighth of its height, in the middle of the view.
-  addTrim() {
-    if (!this.pixels || !this.size) return;
+  // A trim from a dragged box, kept inside the picture; then Select, to move or reshape it.
+  finishTrim([x0, y0, x1, y1]) {
     const { width: W, height: H } = this.pixels;
-    const mid = this.view.k > 0 ? (this.size[1] / 2 - this.view.y) / this.view.k : H / 2;
-    const cy = Math.min(H * 0.94, Math.max(H * 0.06, Number.isFinite(mid) ? mid : H / 2));
+    const cl = (v, m) => Math.min(m, Math.max(0, v));
+    const a = [cl(Math.min(x0, x1), W), cl(Math.min(y0, y1), H)]; const b = [cl(Math.max(x0, x1), W), cl(Math.max(y0, y1), H)];
+    if (Math.min(b[0] - a[0], b[1] - a[1]) * this.view.k < 8) { this.deps.toast('Drag a box over the part of the picture to use as a trim.'); this.draw(); return; }
     const n = this.cuts.filter((c) => c.trim).length + 1;
-    this.addMesh({ ...trimRect(W / 2, cy, W, H / 8), name: `Trim ${n}`, meshMode: 'quads' });
+    this.addMesh({ ...trimRect((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, b[0] - a[0], b[1] - a[1]), name: `Trim ${n}`, meshMode: 'quads' });
+    this.setTool('select');
   }
 
   finishLine([x0, y0, x1, y1]) {
@@ -914,6 +917,7 @@ export class AtlasEditor {
     }
     if (e.button === 1 || e.button === 2) { this.drag = { pan: s, moved: false, at: [x, y] }; return; }
     if (this.tool === 'add') { this.drag = { line: [x, y, x, y] }; this.draw(); return; }
+    if (this.tool === 'trim') { this.drag = { box: [x, y, x, y] }; this.draw(); return; }
     if (this.tool === 'hole') {
       const c = this.cut;
       if (!c || (!this.hole.length && !inPoly(c.outlinePx, x, y))) { this.active = this.pickAt(x, y); this.markList(); this.draw(); return; }
@@ -1015,7 +1019,7 @@ export class AtlasEditor {
     // Snapping: single points land on the grid; whole meshes and picked groups move by whole grid steps.
     const step = this.gridStep(); const ms = snapOn('cut', 'move', e);
     const raw = this.toImage(e);
-    const [x, y] = ms && (d.point || d.sproutMove !== undefined || d.line) ? raw.map((v) => snapTo(v, step)) : raw;
+    const [x, y] = ms && (d.point || d.sproutMove !== undefined || d.line || d.box) ? raw.map((v) => snapTo(v, step)) : raw;
     const by = (v) => (ms ? snapTo(v, step) : v);
     if (d.pending) {
       if (Math.hypot(s[0] - d.at[0], s[1] - d.at[1]) < 5) return;
@@ -1049,7 +1053,7 @@ export class AtlasEditor {
       this.cancelHold();
       const sp = this.cut.sprouts[d.sproutMove ?? d.sproutTip];
       if (d.sproutMove !== undefined) sp.px = [x, y]; else sp.dir = [x - sp.px[0], y - sp.px[1]];
-    } else if (d.line) { d.line[2] = x; d.line[3] = y; } else if (d.sprout) { d.end = [x, y]; } else if (d.point) {
+    } else if (d.line) { d.line[2] = x; d.line[3] = y; } else if (d.box) { d.box[2] = x; d.box[3] = y; } else if (d.sprout) { d.end = [x, y]; } else if (d.point) {
       const c = this.cut;
       if (!d.moved && Math.hypot(x - d.start[0], y - d.start[1]) * this.view.k < 3) return;
       d.moved = true;
@@ -1082,6 +1086,7 @@ export class AtlasEditor {
     }
     if (d.group) { if (d.moved) this.saveActive(this.cut); return; }
     if (d.line) { this.finishLine(d.line); return; }
+    if (d.box) { this.finishTrim(d.box); return; }
     if (d.xform) { if (d.moved) this.saveActive(this.cut); return; }
     if (d.sproutMove !== undefined || d.sproutTip !== undefined) {
       if (!d.moved) return;
@@ -1233,6 +1238,11 @@ export class AtlasEditor {
       const [x0, y0, x1, y1] = this.drag.line;
       if (Math.hypot(x1 - x0, y1 - y0) * k > 8) this.drawMesh(c, leafFromLine([x0, y0], [x1, y1]), false, true);
       arrow(c, [x0, y0], [x1, y1], '#ff6a5c', k);
+    }
+    if (this.drag?.box) {
+      const [x0, y0, x1, y1] = this.drag.box;
+      c.setLineDash([6 / k, 4 / k]); c.strokeStyle = '#ffe45c'; c.lineWidth = 2 / k;
+      c.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)); c.setLineDash([]);
     }
     c.setTransform(ratio, 0, 0, ratio, 0, 0);
     this.drawWidgets(c);

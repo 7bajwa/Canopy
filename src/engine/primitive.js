@@ -1,21 +1,29 @@
 // Builds the Mesh node's shape as a plain triangle list, with its modifiers and transform applied.
 import { DEG, noise3, applyXf, bakeCurve, sampleCurve } from './math.js';
 
+// Each shape also gives its UVs two ways: uf fits the texture once over the shape (once per side on a box), uc runs
+// in cm over the surface so the texture keeps its size, and ax holds the local directions U and V run in, per point,
+// so a copy's own scale per axis can stretch uc to match (meshUvs).
+const ROUND = [Math.SQRT1_2, 0, Math.SQRT1_2]; const UP = [0, 1, 0]; const X = [1, 0, 0]; const Z = [0, 0, 1];
+const uvSet = () => ({ uf: [], uc: [], ax: [] });
+const uvPush = (t, fu, fv, cu, cv, aU, aV) => { t.uf.push(fu, fv); t.uc.push(cu, cv); t.ax.push(...aU, ...aV); };
+
 function sphere(R, seg) {
-  const v = []; const idx = [];
+  const v = []; const idx = []; const t = uvSet();
   const rings = Math.max(3, Math.round(seg * 0.75));
   for (let r = 0; r <= rings; r++) {
     const a = (r / rings) * Math.PI;
     for (let s = 0; s <= seg; s++) {
       const b = (s / seg) * Math.PI * 2;
       v.push(Math.sin(a) * Math.cos(b) * R, Math.cos(a) * R, Math.sin(a) * Math.sin(b) * R);
+      uvPush(t, s / seg, 1 - r / rings, (s / seg) * Math.PI * 2 * R, (1 - r / rings) * Math.PI * R, ROUND, UP);
     }
   }
   for (let r = 0; r < rings; r++) for (let s = 0; s < seg; s++) {
     const a = r * (seg + 1) + s; const d = a + seg + 1;
     idx.push(a, a + 1, d, a + 1, d + 1, d);
   }
-  return { v, idx };
+  return { v, idx, ...t };
 }
 
 // A subdivided box whose points are pulled onto a smaller box plus the bevel radius, which rounds the corners.
@@ -23,10 +31,12 @@ function rectangle(size, bevel, seg) {
   const [sx, sy, sz] = size.map((x) => Math.max(x, 0.01) / 2);
   const b = Math.max(0, Math.min(bevel, sx, sy, sz));
   const n = Math.max(1, Math.round(seg / 2));
-  const v = []; const idx = [];
+  const v = []; const idx = []; const t = uvSet();
   const faces = [[[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]], [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]], [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]];
   for (const [N, U, V] of faces) {
     const base = v.length / 3;
+    const ext = (A) => A.reduce((e, x, k) => e + Math.abs(x) * [sx, sy, sz][k], 0);
+    const eu = ext(U); const ev = ext(V); const aU = U.map(Math.abs); const aV = V.map(Math.abs);
     for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
       const a = (i / n) * 2 - 1; const c = (j / n) * 2 - 1;
       const p = [0, 1, 2].map((k) => (N[k] + U[k] * a + V[k] * c) * [sx, sy, sz][k]);
@@ -34,22 +44,27 @@ function rectangle(size, bevel, seg) {
       const d = [p[0] - inner[0], p[1] - inner[1], p[2] - inner[2]];
       const l = Math.hypot(d[0], d[1], d[2]) || 1;
       v.push(inner[0] + (d[0] / l) * b, inner[1] + (d[1] / l) * b, inner[2] + (d[2] / l) * b);
+      uvPush(t, (a + 1) / 2, (c + 1) / 2, (a + 1) * eu, (c + 1) * ev, aU, aV);
     }
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const a = base + j * (n + 1) + i;
       idx.push(a, a + 1, a + n + 2, a, a + n + 2, a + n + 1);
     }
   }
-  return { v, idx };
+  return { v, idx, ...t };
 }
 
 function cone(R, top, h, seg) {
-  const v = []; const idx = [];
+  const v = []; const idx = []; const uv = uvSet();
   const add = (x, y, z) => { v.push(x, y, z); return v.length / 3 - 1; };
   const stacks = Math.max(2, Math.round(seg / 2));
+  const slant = Math.hypot(h, R - top);
   for (let j = 0; j <= stacks; j++) {
     const t = j / stacks; const r = R + (top - R) * t;
-    for (let s = 0; s <= seg; s++) { const b = (s / seg) * Math.PI * 2; add(Math.cos(b) * r, h * t, Math.sin(b) * r); }
+    for (let s = 0; s <= seg; s++) {
+      const b = (s / seg) * Math.PI * 2; add(Math.cos(b) * r, h * t, Math.sin(b) * r);
+      uvPush(uv, s / seg, t, (s / seg) * Math.PI * 2 * r, t * slant, ROUND, UP);
+    }
   }
   for (let j = 0; j < stacks; j++) for (let s = 0; s < seg; s++) {
     const a = j * (seg + 1) + s; const d = a + seg + 1;
@@ -57,22 +72,29 @@ function cone(R, top, h, seg) {
   }
   const cap = (y, r, flip) => {
     const c = add(0, y, 0);
+    uvPush(uv, 0.5, 0.5, r, r, X, Z);
     const first = v.length / 3;
-    for (let s = 0; s <= seg; s++) { const b = (s / seg) * Math.PI * 2; add(Math.cos(b) * r, y, Math.sin(b) * r); }
+    for (let s = 0; s <= seg; s++) {
+      const b = (s / seg) * Math.PI * 2; const x = Math.cos(b) * r; const z = Math.sin(b) * r; add(x, y, z);
+      uvPush(uv, (x / r + 1) / 2, (z / r + 1) / 2, x + r, z + r, X, Z);
+    }
     for (let s = 0; s < seg; s++) { if (flip) idx.push(c, first + s, first + s + 1); else idx.push(c, first + s + 1, first + s); }
   };
   cap(0, R, true);
   if (top > 0) cap(h, top, false);
-  return { v, idx };
+  return { v, idx, ...uv };
 }
 
 function disk(R, seg) {
-  const v = [0, 0, 0]; const idx = [];
+  const v = [0, 0, 0]; const idx = []; const t = uvSet();
+  uvPush(t, 0.5, 0.5, R, R, X, Z);
   const rings = Math.max(2, Math.round(seg / 3));
   const n = seg * 2;
   for (let r = 1; r <= rings; r++) for (let s = 0; s < n; s++) {
     const a = (s / n) * Math.PI * 2; const rr = (r / rings) * R;
-    v.push(Math.cos(a) * rr, 0, Math.sin(a) * rr);
+    const x = Math.cos(a) * rr; const z = Math.sin(a) * rr;
+    v.push(x, 0, z);
+    uvPush(t, (x / R + 1) / 2, (z / R + 1) / 2, x + R, z + R, X, Z);
   }
   const at = (r, s) => 1 + (r - 1) * n + ((s + n) % n);
   for (let s = 0; s < n; s++) idx.push(0, at(1, s + 1), at(1, s));
@@ -80,7 +102,7 @@ function disk(R, seg) {
     const a = at(r, s); const b = at(r, s + 1); const c = at(r + 1, s); const d = at(r + 1, s + 1);
     idx.push(a, b, c, b, d, c);
   }
-  return { v, idx };
+  return { v, idx, ...t };
 }
 
 // Smooth normals from the triangles, welded by position so seams and box edges don't show.
@@ -216,5 +238,33 @@ export function bakeShape(P) {
   if (P.xf) applyXf(v, P.xf);
   const pos = P.pos || [0, 0, 0];
   for (let i = 0; i < v.length; i += 3) { v[i] += +pos[0]; v[i + 1] += +pos[1]; v[i + 2] += +pos[2]; }
-  return { v, idx, n: Array.from(computeNormals(v, idx)), ...(mesh.uv ? { uv: mesh.uv } : {}) };
+  return { v, idx, n: Array.from(computeNormals(v, idx)), ...(mesh.uv ? { uv: mesh.uv } : {}), ...(mesh.uf ? { uf: mesh.uf, uc: mesh.uc, ax: mesh.ax } : {}) };
+}
+
+// A Mesh copy's UVs (P: uvMap, uvSize, tileU/V, offsetU/V, uvAngle, flipU/V) into out from vertex `base`. Real size
+// runs the texture by the cm on the surface, times the copy's size `scale` and its scale per axis k, so a longer box
+// repeats it more; Fit lays it once over the shape. Imported shapes use their own UVs. False: nothing to map from.
+// shortcut: on round shapes a scale per axis stretches by its average across, not exactly; fine unless squashed a lot.
+export function meshUvs(out, base, mesh, P, scale = 1, k = [1, 1, 1]) {
+  const real = P.uvMap !== 'fit' && mesh.uc;
+  const src = real ? mesh.uc : mesh.uf || mesh.uv;
+  if (!src) return false;
+  const size = Math.max(+P.uvSize || 100, 1e-3);
+  const tu = (P.flipU ? -1 : 1) * +(P.tileU ?? 1); const tv = (P.flipV ? -1 : 1) * +(P.tileV ?? 1);
+  const ou = +P.offsetU || 0; const ov = +P.offsetV || 0;
+  const ang = (+P.uvAngle || 0) * DEG; const cs = Math.cos(ang); const sn = Math.sin(ang);
+  const ax = mesh.ax;
+  for (let i = 0; i < src.length / 2; i++) {
+    let u = src[i * 2]; let v = src[i * 2 + 1];
+    if (real) {
+      const a = i * 6;
+      u *= (scale / size) * (ax ? Math.hypot(ax[a] * k[0], ax[a + 1] * k[1], ax[a + 2] * k[2]) : 1);
+      v *= (scale / size) * (ax ? Math.hypot(ax[a + 3] * k[0], ax[a + 4] * k[1], ax[a + 5] * k[2]) : 1);
+    }
+    u = u * tu + ou; v = v * tv + ov;
+    // Turned about the middle of the tile, as the tube's UV angle is.
+    if (ang) { const du = u - 0.5; const dv = v - 0.5; u = 0.5 + du * cs - dv * sn; v = 0.5 + du * sn + dv * cs; }
+    out[(base + i) * 2] = u; out[(base + i) * 2 + 1] = v;
+  }
+  return true;
 }

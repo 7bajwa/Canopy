@@ -991,6 +991,20 @@ export class Viewport {
     return best;
   }
 
+  // The Mesh copy whose body is in front under the pointer (its entity key from the copy ranges, evaluate.js), or null
+  // when nothing is, or something else (a branch, a leaf) is in front of it.
+  pickCopy(x, y) {
+    const shown = this.meshes.filter((m) => m.visible);
+    if (!shown.length) return null;
+    this.ray.setFromCamera(new THREE.Vector2(((x - this.rect.x) / this.rect.w) * 2 - 1, -((y - this.rect.y) / this.rect.h) * 2 + 1), this.camera);
+    const hit = this.ray.intersectObjects(shown, false)[0];
+    const src = hit?.object.userData.src; const c = src?.copies;
+    if (!c || !hit.face) return null;
+    let i = 0;
+    while (i + 2 < c.length && c[i + 2] <= hit.face.a) i += 2;
+    return { nodeId: src.nodeId, inst: c[i + 1], point: hit.point.toArray() };
+  }
+
   // Which parent line a drawn stroke starts on, and how far along it.
   strokeAnchor(hit) {
     const { lineId, owner, nodeIds } = doc.result.lines;

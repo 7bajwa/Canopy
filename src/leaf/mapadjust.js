@@ -2,6 +2,7 @@
 // they are worked in whenever the map is shown, packed or exported. Apply bakes them into a new picture.
 // Every function takes and returns { width, height, data } (RGBA bytes) and leaves its input alone.
 import { bakeCurve, sampleCurve } from '../engine/math.js';
+import { makeMap } from './imgops.js';
 
 // What each kind of map offers, with the value that means "no change".
 export const ADJUST = {
@@ -16,8 +17,10 @@ export const ADJUST = {
 export const kindOfSlot = (map) => (map === 'texture' ? 'color' : map === 'normalMap' ? 'normal' : map === 'dispMap' ? 'displace' : 'gray');
 
 // True when the settings change nothing.
+// `gen`: the map is made from the slot's picture (the Color picture) by that recipe (leaf/imgops.js makeMap) first.
 export function isPlain(kind, a) {
   if (!a) return true;
+  if (a.gen) return false;
   const d = ADJUST[kind];
   return Object.keys(d).every((k) => a[k] === undefined || a[k] === d[k] || (k === 'edgeCurve' && !a.edge));
 }
@@ -206,6 +209,7 @@ export function adjustNormal(img, a, { color = null, mask = null, maskCh = 'A' }
 // The settings worked into a map's pixels. For normals, `extra.color` is the material's color picture and
 // `extra.mask`/`extra.maskCh` its opacity map.
 export function adjustPixels(img, kind, a, extra = {}) {
+  if (a?.gen) { img = makeMap(img, a.gen); a = { ...a, gen: undefined }; }
   if (isPlain(kind, a)) return img;
   const s = { ...ADJUST[kind], ...a };
   if (kind === 'color') return adjustColor(img, s);

@@ -604,11 +604,14 @@ export function trimRect(cx, cy, w, h) {
   return { trim: true, auto: false, sprouts: [], basePx: [cx, y1], tipPx: [cx, y0], outlinePx: [[x0, y1], [x1, y1], [x1, y0], [x0, y0]], innerPx: [] };
 }
 
-// A trim's box in UV (0..1, v up), from its points.
+// A trim's box in UV (0..1, v up), from its points; wide: wider than tall on the picture (in pixels).
 export function trimBox(c) {
   let u0 = Infinity; let u1 = -Infinity; let v0 = Infinity; let v1 = -Infinity;
   for (const p of c.mesh?.pts || []) { u0 = Math.min(u0, p.u); u1 = Math.max(u1, p.u); v0 = Math.min(v0, p.v); v1 = Math.max(v1, p.v); }
-  return Number.isFinite(u0) ? { u0, u1, v0, v1 } : null;
+  if (!Number.isFinite(u0)) return null;
+  const xs = (c.outlinePx || []).map((p) => p[0]); const ys = (c.outlinePx || []).map((p) => p[1]);
+  const wide = xs.length ? Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys) : u1 - u0 >= v1 - v0;
+  return { u0, u1, v0, v1, wide };
 }
 
 export function leafFromLine(base, tip) {

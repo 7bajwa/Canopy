@@ -110,7 +110,8 @@ export function documentPackage() {
     for (let k = 2; used.has(file); k++) file = file.replace(/(-\d+)?\.(\w+)$/, `-${k}.$2`);
     used.add(file);
     files.push({ name: file, data: m[2] ? Uint8Array.from(atob(m[3]), (c) => c.charCodeAt(0)) : new TextEncoder().encode(decodeURIComponent(m[3])) });
-    assets[id] = { name: a.name, file, type: m[1] };
+    // paint: the painter's layers, so Paint opens them again.
+    assets[id] = { name: a.name, file, type: m[1], ...(a.paint ? { paint: a.paint } : {}) };
   }
   return { text: JSON.stringify({ app: 'canopy', version: 1, canopy: VERSION, name: doc.name, graph: doc.graph, assets }), assets, files };
 }
