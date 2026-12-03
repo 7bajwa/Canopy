@@ -17,7 +17,7 @@ export function inlineColors(b) {
   const P = b.params;
   const out = [];
   if (P.colorGrad?.length) out.push(hidden(b, 'mgrad', 'VCColorPaths', { blendMode: 'multiply', gradient: P.colorGrad, byHeight: P.colorGradBy === 'height' }));
-  if (P.tintOn) out.push(hidden(b, 'tint', 'VCColorElements', { main: '#ffffff', target: P.tintColor, position: 50, posChaos: 100, weight: P.tintAmount, curves: P.tintCurve ? { weight: P.tintCurve } : undefined }));
+  if (P.tintOn) out.push(hidden(b, 'tint', 'VCColorElements', { main: '#ffffff', target: P.tintColor, position: 50, posChaos: 100, weight: P.tintAmount, curves: P.tintCurve || P.tintCurves ? { ...(P.tintCurve ? { weight: P.tintCurve } : {}), ...P.tintCurves } : undefined }));
   if (P.gradOn) out.push(hidden(b, 'grad', 'VCColorPaths', { blendMode: 'multiply', gradient: P.gradient }));
   if (P.gradHOn) out.push(hidden(b, 'gradH', 'VCColorPaths', { blendMode: 'multiply', gradient: P.gradH, byHeight: true }));
   return out;

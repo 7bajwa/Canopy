@@ -106,6 +106,9 @@ function surfaceOf(graph, n, parts, kind) {
   m.tintOn = amount > 0;
   m.tintAmount = amount;
   m.tintCurve = P.curves?.tintAmount || null;
+  // Its curves along the parents and the whole plant, as the tint's weight reads them (builtins.js).
+  const chained = Object.entries(P.curves || {}).filter(([k]) => k.startsWith('tintAmount@'));
+  m.tintCurves = chained.length ? Object.fromEntries(chained.map(([k, c]) => [`weight${k.slice(10)}`, c])) : null;
   // Only the slots that differ from "no effect" cost anything to draw.
   if (m.normalColor === '#8080ff') m.normalColor = null;
   if (m.aoColor === '#ffffff') m.aoColor = null;

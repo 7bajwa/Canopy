@@ -125,13 +125,13 @@ export function makeSpawns(ev, dn, parents, lv) {
   const seed = ev.h(dn);
   switch (dn.type) {
     case 'Distributor': {
-      c.line = null; c.t = 0; c.lineId = seed; c.level = 0; c.pos = 0;
+      c.line = null; c.parentLine = null; c.t = 0; c.lineId = seed; c.level = 0; c.pos = 0;
       emitInPoint(ev, dn, q, { p: P.origin || [0, 0, 0], dir: [0, 1, 0], key: 1, extra: { level: 0, pos: 0 } }, (s) => out.push(s));
       break;
     }
     case 'PointDistributor': {
       (P.points || []).forEach((pt, i) => {
-        c.line = null; c.t = 0; c.lineId = (seed + i) | 0; c.level = 0; c.pos = 0;
+        c.line = null; c.parentLine = null; c.t = 0; c.lineId = (seed + i) | 0; c.level = 0; c.pos = 0;
         emitInPoint(ev, dn, q, { p: pt, dir: [0, 1, 0], key: i + 1, extra: { level: 0, pos: 0 } }, (s) => out.push(s));
       });
       break;
@@ -139,7 +139,7 @@ export function makeSpawns(ev, dn, parents, lv) {
     case 'SurfaceDistributor': {
       const shape = ev.shapeLinked(dn);
       if (!shape) { ev.warnings.add('A Surface distributor needs a Scene object connected.'); break; }
-      c.line = null; c.t = 0; c.lineId = seed; c.level = 0; c.pos = 0;
+      c.line = null; c.parentLine = null; c.t = 0; c.lineId = seed; c.level = 0; c.pos = 0;
       const density = q.density(c);
       const mode = P.mode;
       const list = [];

@@ -190,18 +190,20 @@ export function sproutFrames(ev, line) {
 function applySoft(ev, buf, from, to, soft) {
   if (!soft) return;
   const [cx, cy, cz] = ev.treeCenter;
-  for (let i = from; i < to; i++) {
-    const k = i * 3;
-    let ox = buf.position[k] - cx; let oy = buf.position[k + 1] - cy; let oz = buf.position[k + 2] - cz;
-    const ol = Math.hypot(ox, oy, oz) || 1;
-    ox /= ol; oy /= ol; oz /= ol;
-    // Keep the leaf facing its visible side; only the canopy-wide shape leans outward.
-    const nx = buf.normal[k]; const ny = buf.normal[k + 1]; const nz = buf.normal[k + 2];
-    const side = nx * ox + ny * oy + nz * oz < 0 ? -1 : 1;
+  const P = buf.position; const N = buf.normal;
+  const out = (k) => { const x = P[k] - cx; const y = P[k + 1] - cy; const z = P[k + 2] - cz; const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
+  // Keep the leaf facing its visible side; only the canopy-wide shape leans outward. The side is chosen once per
+  // sheet: chosen per point, points where the leaf lies along the outward line flipped and showed as hard creases.
+  let facing = 0;
+  for (let k = from * 3; k < to * 3; k += 3) { const o = out(k); facing += N[k] * o[0] + N[k + 1] * o[1] + N[k + 2] * o[2]; }
+  const side = facing < 0 ? -1 : 1;
+  for (let k = from * 3; k < to * 3; k += 3) {
+    const [ox, oy, oz] = out(k);
+    const nx = N[k]; const ny = N[k + 1]; const nz = N[k + 2];
     let rx = nx + (ox * side - nx) * soft; let ry = ny + (oy * side - ny) * soft; let rz = nz + (oz * side - nz) * soft;
     const m = Math.hypot(rx, ry, rz) || 1;
     rx /= m; ry /= m; rz /= m;
-    buf.normal[k] = rx; buf.normal[k + 1] = ry; buf.normal[k + 2] = rz;
+    N[k] = rx; N[k + 1] = ry; N[k + 2] = rz;
   }
 }
 
@@ -275,6 +277,7 @@ function cutoutLeaf(ev, buf, job, line, cut, steps, ct, flip, shape) {
     const m = Math.hypot(n[v], n[v + 1], n[v + 2]) || 1;
     n[v] *= flip / m; n[v + 1] *= flip / m; n[v + 2] *= flip / m;
   }
+  applySoft(ev, buf, base, base + count, +P.softNormals || 0);
   for (let i = 0; i < tris.length; i += 3) {
     if (flip < 0) buf.tri(base + tris[i], base + tris[i + 2], base + tris[i + 1]);
     else buf.tri(base + tris[i], base + tris[i + 1], base + tris[i + 2]);
@@ -319,9 +322,9 @@ export function buildLeaves(ev, buf, job, lines) {
   const c = ev.ctx;
   const S = newSample();
   const soft = +P.softNormals || 0;
-  const start = buf.nv;
-  let sideSteps = Math.max(1, Math.round(q.sideSteps(c)));
-  if (ev.draft) sideSteps = 1;
+  // 0 width segments: no midrib, each row runs edge to edge.
+  let sideSteps = Math.max(0, Math.round(q.sideSteps(c)));
+  if (ev.draft) sideSteps = Math.min(sideSteps, 1);
   const flipN = P.flip ? -1 : 1;
   const col = [1, 1, 1]; const col2 = [1, 1, 1];
   const blades = Math.max(1, Math.round(+P.blades || 1));
@@ -363,7 +366,8 @@ export function buildLeaves(ev, buf, job, lines) {
     const bendK = (q.incAlong(ct) * DEG * q.incScale(ct)) / Math.max(L, 1e-6);
     const twist = q.leafTwist(ct) * DEG;
     const scaleW = (P.proportional ? L / ev.unit : 1) * (line.sizeScale ?? 1);
-    const noCenter = P.noCenter && steps === 1;
+    const noCenter = steps === 0 || (P.noCenter && steps === 1);
+    const sideN = Math.max(steps, 1);
     const cols = noCenter ? 2 : steps * 2 + 1;
     const rowsN = rows.length;
     const base = buf.reserve(rowsN * cols * (P.twoSided ? 2 : 1), (rowsN - 1) * (cols - 1) * 6 * (P.twoSided ? 2 : 1));
@@ -392,9 +396,9 @@ export function buildLeaves(ev, buf, job, lines) {
 
       // Out from the midrib on each side, folded and curled.
       const side = (sign, width, startCol, dirCol) => {
-        for (let k = 1; k <= steps; k++) {
-          const p = across(f, sign, fold, curlK, (width * k) / steps);
-          const uvx = P.uvFit ? sign * (k / steps) : sign * (k / steps) * (width / Math.max(q.width(ct) * scaleW, 1e-3));
+        for (let k = 1; k <= sideN; k++) {
+          const p = across(f, sign, fold, curlK, (width * k) / sideN);
+          const uvx = P.uvFit ? sign * (k / sideN) : sign * (k / sideN) * (width / Math.max(q.width(ct) * scaleW, 1e-3));
           write(startCol + dirCol * (k - 1), p[0], p[1], p[2], uvx);
         }
       };
@@ -432,11 +436,11 @@ export function buildLeaves(ev, buf, job, lines) {
       }
     }
     if (P.uvOn) rotateUv(buf.uv, base, base + rowsN * cols, +P.uvAngle || 0);
+    applySoft(ev, buf, base, base + rowsN * cols, soft);
     if (P.twoSided) mirror(buf, base, rowsN * cols, rowsN, cols, P.flip);
     }
     blendLeafBase(buf, v0, buf.nv, line, P);
   }
-  applySoft(ev, buf, start, buf.nv, soft);
 }
 
 // Leaf blend: the base of each leaf wraps onto its parent's bark. Points within Blend height (in parent radii) of
@@ -503,7 +507,6 @@ export function buildStandardLeaves(ev, buf, job, lines) {
   const cutouts = shapesFor(ev, job);
   const comps = job.comps;
   const S = newSample();
-  const start = buf.nv;
   const poly = POLYGONS[P.leafType] || POLYGONS.diamond;
   const col = [1, 1, 1]; const col2 = [1, 1, 1];
   const flip = P.flip ? -1 : 1;
@@ -539,6 +542,7 @@ export function buildStandardLeaves(ev, buf, job, lines) {
         setCommon(buf, idx, col, col2, line, 1, Math.min(1, y / size));
       }
       const at = base + side * count;
+      applySoft(ev, buf, at, at + count, +P.softNormals || 0);
       if (cut) {
         for (let k = 0; k < cut.tris.length; k += 3) {
           const [i0, i1, i2] = [cut.tris[k], cut.tris[k + 1], cut.tris[k + 2]];
@@ -552,7 +556,6 @@ export function buildStandardLeaves(ev, buf, job, lines) {
     }
     if (+P.uvAngle && (cut || P.uvOn)) { const [cu, cv] = cut ? uvBoxCenter(cut.poly) : [0.5, 0.5]; rotateUv(buf.uv, base, base + count * sides, +P.uvAngle, cu, cv); }
   }
-  applySoft(ev, buf, start, buf.nv, +P.softNormals || 0);
 }
 
 function primitive(shape, obj) {

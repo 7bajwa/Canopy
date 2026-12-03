@@ -68,6 +68,7 @@ Tick each item when it works on the PC and the tablet.
 - [ ] **Spread** is a curve: rising follows the order of the cutouts from base to tip (default); flat picks at random.
 - [ ] **Actual scale** (on): cutouts keep their sizes from the picture next to the largest one, measured by area along each cutout's own axis.
 - [ ] Deformation: Angle and Bend are gone (the line does that); files that used them still show them.
+- [ ] Leaf mesh: **Width segments** can be 0 (no middle line, each row runs edge to edge). One-sided leaves shade smoothly now, as smooth as 2-sided ones, with no hard edges across them.
 
 ## Materials
 
@@ -118,6 +119,7 @@ Tick each item when it works on the PC and the tablet.
 - [ ] **Replace the originals** switches everything over to the packed material and removes the originals from the list.
 - [ ] Export sizes always list every preset (256 to 8192), or Custom. Every map except opacity can be dilated, on by default.
 - [ ] The packed material lands in the materials list with its maps on the tablet too (kept inside the plant file).
+- [ ] Every material with a picture is listed, also ones without cutouts. Each has a **Whole texture** piece: the whole picture as one rectangle with all its maps, see-through where the picture is (ticked by default only when the material has no other pieces).
 
 ## Materials
 
@@ -155,6 +157,7 @@ Tick each item when it works on the PC and the tablet.
 - [ ] Colour picker: an eyedropper next to the colour box picks a colour from anywhere on screen (on tablets, tap the colour); RGB, HSV and Hex buttons show those boxes; then random colour and **Swatches**, which opens rows of greens, leaf colours through the seasons, bark browns and your recent colours. The system colour picker is gone.
 - [ ] Dragging near the plant (inside the soft oval around it) turns the tree, not only on it; graph nodes and wires there still take the click.
 - [ ] Every plant you open or start opens at the startup view angle and graph placement.
+- [ ] Curves along a parent now work in more places: Count on children of a Mesh made in an older file splits per copy when its curve runs along a parent, and the tint Amount keeps its curves along the parents and the whole plant.
 - [ ] Snap steps: right-click (or hold) a snap button for Move, Angle and Scale steps, with presets and a field. The Move step sets the grid shown in the cutout editor, Texture Pack and UV editor.
 
 ## Stats

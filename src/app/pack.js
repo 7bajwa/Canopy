@@ -175,6 +175,18 @@ const dims = (img) => [img.naturalWidth || img.width || 1, img.naturalHeight || 
 const TUBE_UV = ['tileU', 'tileV', 'uvAngle', 'uvFix', 'offsetU', 'offsetV', 'absLength'];
 const keyOf = (it) => `${it.mat}|${it.tube ? `tube:${it.tube}` : it.cut}`;
 
+// The whole picture as one piece: a rectangle cut like a cutout, masked by the material's opacity when packed.
+export const WHOLE = 'whole';
+export const wholeCut = (w, h) => ({ id: WHOLE, name: 'Whole texture', outlinePx: [[0, 0], [w, 0], [w, h], [0, h]], basePx: [w / 2, h], tipPx: [w / 2, 0] });
+// A piece is packed unless unticked; the whole picture only when ticked, or when the material has nothing else.
+// Ticking or unticking is kept, so a whole picture stays as chosen when cutouts are added later.
+export const pieceOn = (s, p) => !s.skip?.includes(p.key) && (!p.optIn || !!s.use?.includes(p.key));
+export function setPieceOn(s, key, on) {
+  s.skip = (s.skip || []).filter((x) => x !== key);
+  s.use = (s.use || []).filter((x) => x !== key);
+  if (on) s.use.push(key); else s.skip.push(key);
+}
+
 function bounds(pts) {
   let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
   for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
@@ -294,8 +306,8 @@ export class TexturePacker {
     return p;
   }
 
-  // Materials that have cutouts, or tubes using them, can be packed.
-  get candidates() { return (doc.graph.materials || []).filter((m) => m.texture && (m.cutouts?.length || this.tubesOf(m).length)); }
+  // Every material with a picture can be packed: its cutouts, its tubes, or the whole picture.
+  get candidates() { return (doc.graph.materials || []).filter((m) => m.texture); }
 
   // Tubes mapped into trims follow the trims, so they are not pieces of their own.
   // A tube already moved onto the packed material still counts as a piece of the material it came from.
@@ -309,13 +321,15 @@ export class TexturePacker {
   // The tube's UV settings on its own picture (before packing moved them onto the sheet).
   tubeP(n) { return this.movedTube(n) ? { ...n.params, ...this.state.tubeSrc[n.id].uv } : n.params; }
 
-  // Every piece of a material: its enabled cutouts, then each tube that uses it as a box the size of its UV tile.
+  // Every piece of a material: its enabled cutouts, then each tube that uses it as a box the size of its UV tile,
+  // then the whole picture (left out by default when there are other pieces).
   piecesOf(m) {
     const img = this.images.get(m.texture);
-    return [
+    const ps = [
       ...(m.cutouts || []).filter((x) => x.enabled !== false).map((c, i) => ({ key: `${m.id}|${c.id}`, base: { mat: m.id, cut: c.id, ...(c.trim ? { trim: true } : {}) }, name: c.name || `Cutout ${i + 1}`, px: c.outlinePx })),
       ...this.tubesOf(m).map((n) => ({ key: `${m.id}|tube:${n.id}`, base: { mat: m.id, tube: n.id }, name: `${n.name || 'Spline'} tube`, px: img ? tubeRectPx(this.tubeP(n), ...dims(img)) : null })),
     ];
+    return [...ps, { key: `${m.id}|${WHOLE}`, base: { mat: m.id, cut: WHOLE }, name: 'Whole texture', px: img ? wholeCut(...dims(img)).outlinePx : null, optIn: ps.length > 0 }];
   }
 
   get aspect() { const [W, H] = sizeOf(this.state.settings); return W / H; }
@@ -358,7 +372,7 @@ export class TexturePacker {
         const it = old.get(p.key) || { ...p.base, cx: 0.5, cy: 0.5, rot: 0, k: 0 };
         Object.assign(it, { w: x1 - x0, h: y1 - y0, sc: [(x0 + x1) / 2, (y0 + y1) / 2] });
         this.outlines.set(p.key, p.px);
-        (s.skip?.includes(p.key) ? parked : items).push(it);
+        (pieceOn(s, p) ? items : parked).push(it);
       }
     }
     // Pieces of a material left out stay parked, so ticking it again brings them back as they were.
@@ -415,6 +429,7 @@ export class TexturePacker {
 
   partOf(it) {
     const m = doc.graph.materials.find((x) => x.id === it.mat);
+    if (it.cut === WHOLE) { const img = m && this.images.get(m.texture); return { m, c: img ? wholeCut(...dims(img)) : null }; }
     if (!it.tube) return { m, c: m?.cutouts?.find((x) => x.id === it.cut) };
     const n = doc.graph.nodes.find((x) => x.id === it.tube);
     const img = m && this.images.get(m.texture);
@@ -427,7 +442,7 @@ export class TexturePacker {
     b.replaceChildren();
     const mats = [];
     const cands = this.candidates;
-    if (!cands.length) mats.push(el('p', 'empty', 'No materials with cutouts yet. Make cutouts in the cutout editor first.'));
+    if (!cands.length) mats.push(el('p', 'empty', 'No materials with a picture yet.'));
     for (const m of cands) {
       const row = el('label', 'field check');
       const box = el('input'); box.type = 'checkbox'; box.checked = s.mats.includes(m.id);
@@ -437,14 +452,16 @@ export class TexturePacker {
       // Its cutouts and tubes in a list that drops open; all are packed until one is unticked.
       if (!s.mats.includes(m.id)) continue;
       const cuts = this.piecesOf(m);
-      const skipped = cuts.filter((c) => s.skip?.includes(c.key)).length;
+      const skipped = cuts.filter((c) => !pieceOn(s, c)).length;
       const drop = el('details', 'pack-cuts');
       drop.append(el('summary', '', `Pieces: ${cuts.length - skipped} of ${cuts.length}`));
-      cuts.forEach(({ key, name }) => {
+      cuts.forEach((p) => {
+        const { key, name } = p;
         const line = el('label', 'field check');
-        const tick = el('input'); tick.type = 'checkbox'; tick.checked = !s.skip?.includes(key);
+        const tick = el('input'); tick.type = 'checkbox'; tick.checked = pieceOn(s, p);
+        if (p.base.cut === WHOLE) line.title = 'The whole picture as one rectangle, with all its maps; see-through parts stay see-through';
         tick.addEventListener('change', async () => {
-          s.skip = tick.checked ? (s.skip || []).filter((x) => x !== key) : [...(s.skip || []), key];
+          setPieceOn(s, key, tick.checked);
           await this.sync(); this.render(); this.draw();
           this.side.querySelectorAll('.pack-cuts')[[...cands.filter((x) => s.mats.includes(x.id))].indexOf(m)]?.setAttribute('open', '');
         });
@@ -501,7 +518,7 @@ export class TexturePacker {
         el('p', 'hint', this.ppm(it)
           ? `Texel density ${Math.round(tdOf(it.k, H, this.ppm(it)))} px/m. Scale 100% keeps the picture's own resolution.`
           : `Texel density ${(it.k * H).toFixed(2)} sheet pixels per picture pixel (not on the plant, so no size in metres). Scale 100% keeps the picture's own resolution.`));
-      if (this.deps.editShape && !it.tube) {
+      if (this.deps.editShape && !it.tube && it.cut !== WHOLE) {
         const eds = el('div', 'row-buttons');
         for (const [label, mode, tip] of [
           ['Edit 2D', 'edit', 'Opens this cutout in the cutout editor, to move its outline points on the picture'],

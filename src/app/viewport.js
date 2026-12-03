@@ -538,7 +538,16 @@ export class Viewport {
         #endif
         #ifdef SSS_MAP
           varying vec2 vUvS;
+        #endif
+        #if defined(DOUBLE_SIDED) && defined(USE_SHADOWMAP)
+          uniform vec3 uSunDir;
         #endif`)
+      // A 2-faced sheet (a leaf) looks up its shadow off the side facing the sun. Off its own normal, a leaf facing
+      // away from the sun shadowed itself on its lit side, in patches along its triangles.
+      .replace('#include <shadowmap_vertex>', `#if defined(DOUBLE_SIDED) && defined(USE_SHADOWMAP)
+          if (dot(transformedNormal, uSunDir) < 0.0) transformedNormal = -transformedNormal;
+        #endif
+        #include <shadowmap_vertex>`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         #ifdef SSS_MAP
           vUvS = uv;

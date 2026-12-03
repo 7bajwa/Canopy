@@ -332,7 +332,7 @@ const meshing = tag('mesh', 'mesh', [
   nv('shapeScale', 'Width', 1, { min: 0.05, max: 4, when: { meshType: 'cutout' }, hint: 'Widens or narrows the cutout, 1 as drawn.' }),
   nv('leafStart', 'Start %', 0, { min: 0, max: 100, when: { meshType: LEAFY } }),
   nv('leafEnd', 'Finish %', 100, { min: 0, max: 100, when: { meshType: LEAFY } }),
-  int('sideSteps', 'Width segments', 1, { min: 1, max: 8, sock: false, when: { meshType: 'leaf' } }),
+  int('sideSteps', 'Width segments', 1, { min: 0, max: 8, sock: false, when: { meshType: 'leaf' }, hint: '0 leaves out the midrib: each row runs straight from edge to edge.' }),
   // The leaf's base wraps onto its parent's bark: points near the base snap onto the parent's surface.
   bool('leafBlend', 'Blend into parent', false, { when: { meshType: LEAFY }, hint: 'Snaps the base of each leaf onto the surface of the branch it grows from.' }),
   nb('leafBlendHeight', 'Blend height', 2, { min: 0.1, max: 20, when: { meshType: LEAFY, leafBlend: true }, hint: 'How far up the leaf the blend reaches, in radii of the parent.' }),

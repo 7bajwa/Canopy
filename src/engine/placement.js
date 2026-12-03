@@ -352,7 +352,8 @@ function meshMode(ev, dn, q, emit, seed, parents) {
   const from = ol && ev.nodes.get(ol.from)?.params.copyFrom;
   const copies = from && parents?.length ? parents : null;
   if (!shape) { ev.warnings.add('A Placement set to Mesh needs a Mesh node connected as its parent.'); return; }
-  const n = countOf(ev, q, { key: 7 }, seed);
+  // Read off any line: a stale one from the last placement made a curve along a parent read that line instead.
+  const n = countOf(ev, q, { key: 7, line: null }, seed);
   const lo = shape.bounds[0][1]; const hi = shape.bounds[1][1];
   const h0 = lo + (hi - lo) * (+P.heightStart / 100); const h1 = lo + (hi - lo) * (+P.heightEnd / 100);
   const follow = clamp(+P.meshAlign / 100, 0, 1);
@@ -393,14 +394,16 @@ function meshMode(ev, dn, q, emit, seed, parents) {
   }
   if (mode === 'layers') {
     const layers = Math.max(1, Math.round(+P.layers || 8));
-    const per = Math.max(1, Math.round(+P.layerPer || countOf(ev, q, { key: 7 }, seed) / layers));
+    const per = Math.max(1, Math.round(+P.layerPer || countOf(ev, q, { key: 7, line: null }, seed) / layers));
     return fixedPoints(layerPoints(surf, seed, layers, per, P.layerStagger !== false, { X: 0, Y: 2, Z: 1 }[P.layerAxis] ?? 1));
   }
   const grid = new Map();
   let made = 0;
   // Each copy reads Count on its own (its curves along the parents, its variation) and takes its share of it, so the
-  // copies can carry more or fewer. Files from before shared one Count over all copies.
-  const share = copies && from.fit ? copyShares(ev, q, copies, seed) : null;
+  // copies can carry more or fewer. Files from before shared one Count over all copies, unless its curve runs along a
+  // parent: one shared Count could not follow it.
+  const alongParent = Object.keys(P.curves || {}).some((k) => k.startsWith('count@'));
+  const share = copies && (from.fit || alongParent) ? copyShares(ev, q, copies, seed) : null;
   const total = share ? share.reduce((a, b) => a + b, 0) : n;
   const got = share && share.map(() => 0);
   // Tries more points than asked, so spacing and pruning still reach the count when they can.
