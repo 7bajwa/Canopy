@@ -11,6 +11,7 @@ import { makeLibrary } from './app/library.js';
 import { makeCards, bakedCards } from './app/cards.js';
 import { checkForUpdate, VERSION } from './app/updater.js';
 import { GraphView, setTextScale, NODE_W, setGraphPalette, sectionParams } from './app/graphview.js';
+import { takeSection, putSection, resetSection } from './app/sectionclip.js';
 import { Viewport } from './app/viewport.js';
 import { attachInput } from './app/input.js';
 import { AtlasEditor, ensureCutouts } from './app/atlas.js';
@@ -323,15 +324,38 @@ function paramMenu(p, node, row, zone) {
   menu(p, items);
 }
 
-// A section heading's menu: copy, paste and reset every value under it at once.
+// A section heading's menu: copy, paste and reset every value under it at once, with their variation and curves.
+// The copy is kept across reloads. Paste and reset reach every picked node that has the same section.
+const SECTION_CLIP = 'canopy-section-clip';
+let sectionClip = (() => { try { return JSON.parse(localStorage.getItem(SECTION_CLIP)); } catch { return null; } })();
 function sectionMenu(p, node, key) {
-  const list = sectionParams(node.type, key);
-  const done = () => { changed({ layout: true }); commit(); };
-  const defs = defaultParams(node.type);
+  const keysOf = (n) => sectionParams(n.type, key).map((q) => q.k);
+  const label = NODE_TYPES[node.type].params.find((q) => q.k === key)?.l || 'section';
+  const targets = (doc.sel.has(node.id) ? selected() : [node]).filter((n) => keysOf(n).length);
+  const fits = sectionClip?.key === key && targets.some((n) => keysOf(n).some((k) => k in sectionClip.v));
+  const each = (fn, msg) => { for (const n of targets) fn(n); changed({ layout: true }); commit(); toast(msg); };
+  const many = targets.length > 1 ? ` on ${targets.length} nodes` : '';
   menu(p, [
-    { label: 'Copy section', fn: () => { clip = { what: 'section', key, v: Object.fromEntries(list.map((q) => [q.k, clone(node.params[q.k])])) }; } },
-    { label: 'Paste section', disabled: !(clip?.what === 'section' && clip.key === key), fn: () => { for (const q of list) if (q.k in clip.v) node.params[q.k] = clone(clip.v[q.k]); done(); } },
-    { label: 'Reset section', fn: () => { for (const q of list) node.params[q.k] = clone(defs[q.k] ?? q.d); done(); } },
+    {
+      label: 'Copy section',
+      title: 'Copy every value in this group, with their variation and curves.',
+      fn: () => {
+        sectionClip = { key, type: node.type, ...takeSection(node.params, keysOf(node)) };
+        try { localStorage.setItem(SECTION_CLIP, JSON.stringify(sectionClip)); } catch { /* storage off: the copy still lasts this session */ }
+        toast(`Copied ${label}.`);
+      },
+    },
+    {
+      label: 'Paste section',
+      title: fits ? 'Put the copied values into this group.' : 'Copy this same group on a node first.',
+      disabled: !fits,
+      fn: () => each((n) => putSection(n.params, sectionClip, keysOf(n)), `Pasted ${label}${many}.`),
+    },
+    {
+      label: 'Reset section',
+      title: 'Put every value in this group back to its default.',
+      fn: () => each((n) => resetSection(n.params, defaultParams(n.type), keysOf(n)), `Reset ${label}${many}.`),
+    },
   ]);
 }
 

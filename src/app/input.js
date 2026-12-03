@@ -133,6 +133,11 @@ export function attachInput(stage, graph, view, ui) {
       if (hit.part === 'row' && !hit.row.linked && rowPress(hit, p)) {
         if (!doc.sel.has(node.id)) select([node.id]);
         if (finger && state.gesture?.kind === 'scrub') armLongPress(p, hit);
+        // A held finger on a folding heading opens its section menu instead, and the fold the press flipped goes back.
+        else if (finger && hit.zone === 'fold' && hit.row.section) {
+          state.gesture = { kind: 'pan', zone: 'graph', last: p, start: p, moved: false, noMenu: true };
+          armLongPress(p, hit, () => { node.folds = { ...node.folds, [hit.row.fold]: hit.row.open }; changed({ layout: true, rebuild: false }); });
+        }
         graph.invalidate();
         return;
       }
@@ -162,10 +167,11 @@ export function attachInput(stage, graph, view, ui) {
   }
 
   // Holding a finger still opens the same menu a right-click would.
-  function armLongPress(p, hit = graph.hit(p.x, p.y)) {
+  function armLongPress(p, hit = graph.hit(p.x, p.y), before) {
     state.longPress = setTimeout(() => {
       if (state.gesture?.moved) return;
       state.gesture = null;
+      before?.();
       pressMenu(p, hit);
     }, LONG_PRESS);
   }

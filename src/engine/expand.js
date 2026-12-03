@@ -171,11 +171,26 @@ function expandSpline(graph, n, parentKind, nodes, links) {
   meshBuilder(graph, n, parts, nodes, links, pathId);
 }
 
+// Mesh values each copy reads on its own, with their variation and curves (placement.js); the size ones rebake its shape.
+export const COPY_DIMS = ['radius', 'topRadius', 'height', 'bevel'];
+const COPY_VALUES = [...COPY_DIMS, 'uvSize', 'tileU', 'tileV', 'offsetU', 'offsetV', 'uvAngle'];
+function perCopy(n) {
+  const P = n.params; const out = {};
+  for (const k of COPY_VALUES) {
+    const curves = Object.entries(P.curves || {}).filter(([key]) => key === k || key.startsWith(`${k}@`));
+    if (!+P.vary?.[k] && !curves.length) continue;
+    out[k] = P[k];
+    if (+P.vary?.[k]) { (out.vary ||= {})[k] = P.vary[k]; if (P.varyMode?.[k]) (out.varyMode ||= {})[k] = P.varyMode[k]; }
+    for (const [key, c] of curves) (out.curves ||= {})[key] = c;
+  }
+  return Object.keys(out).length ? { id: `${n.id}#shape`, params: out } : null;
+}
+
 // A mesh is placed as copies along short hidden lines; its baked shape also serves as a surface to grow on.
 function expandMesh(graph, n, parentKind, nodes, links, opts = {}) {
   const parts = split(n);
   const placeId = `${n.id}#place`; const pathId = `${n.id}#path`; const buildId = `${n.id}#mesh`; const elId = `${n.id}#el`;
-  nodes.push(placementNode(n, parts, parentKind, { identity: true, lastLevel: lastOnly(graph, n) }));
+  nodes.push(placementNode(n, parts, parentKind, { identity: true, lastLevel: lastOnly(graph, n), shapeOf: perCopy(n) }));
   nodes.push(makeNode(pathId, 'Path', n.on, { ...parts.path, length: 1, steps: 1, wire: n.params.wire, windRigid: true }));
   links.push({ id: `${pathId}:in`, from: placeId, fromSock: 'out', to: pathId, toSock: 'in' });
   const P0 = n.params;
@@ -186,7 +201,10 @@ function expandMesh(graph, n, parentKind, nodes, links, opts = {}) {
   const xf = shapeXf([+P0.rotX || 0, +P0.rotY || 0, +P0.rotZ || 0].map((a) => a * DEG), [(P0.sclX ?? 1) * u, (P0.sclY ?? 1) * u, (P0.sclZ ?? 1) * u]);
   const surface = bakeShape({ ...P0, mods: local, pos, rot: [0, 0, 0], scl: [1, 1, 1], xf });
   // copyFrom lets children find the same spot on every copy: the surface is the first copy, baked where it stands.
-  nodes.push(makeNode(`${n.id}#obj`, 'SceneObject', n.on, { shape: 'imported', obj: surface, pos: [0, 0, 0], size: [100, 100, 100], display: false, copyFrom: { pos, sclU: u } }));
+  nodes.push(makeNode(`${n.id}#obj`, 'SceneObject', n.on, { shape: 'imported', obj: surface, pos: [0, 0, 0], size: [100, 100, 100], display: false, copyFrom: {
+    pos, sclU: u, fit: P0.childFit !== false, xf, axes: [P0.sclX ?? 1, P0.sclY ?? 1, P0.sclZ ?? 1],
+    dims: { shape: P0.shape || 'sphere', ...Object.fromEntries(COPY_DIMS.map((k) => [k, +P0[k] || 0])) },
+  } }));
   // The first copy moved with the gizmo (a per-copy edit): modifiers that react to the mesh get it where it now stands.
   const ov = P0.inst?.[1];
   if (ov && (ov.t || ov.q || ov.s)) {
@@ -200,11 +218,12 @@ function expandMesh(graph, n, parentKind, nodes, links, opts = {}) {
   // Each copy gets its own transform from the Placement, so the shape it copies is baked without one.
   // An LOD modifier thins the drawn copies only; the surface children grow on stays the same in every LOD.
   const keep = lodShare(lodModOf(P0.mods), opts.lod || 0, opts.lods || 4, 'segments');
-  const obj = bakeShape({ ...n.params, mods: local, pos: [0, 0, 0], rot: [0, 0, 0], scl: [1, 1, 1], ...(keep < 1 ? { segments: Math.max(3, Math.round((+n.params.segments || 16) * keep)) } : {}) });
+  const bake = { ...n.params, mods: local, pos: [0, 0, 0], rot: [0, 0, 0], scl: [1, 1, 1], ...(keep < 1 ? { segments: Math.max(3, Math.round((+n.params.segments || 16) * keep)) } : {}) };
+  const obj = bakeShape(bake);
   const globalMods = (P0.mods || []).filter((m) => m.on !== false && m.params?.space === 'all together');
   nodes.push(makeNode(buildId, 'InstancedGeometry', n.on, { ...surfaceOf(graph, n, parts, 'tube').m, position: 0, scale: 100, randomScale: 0, owned: true, globalMods, cropUnder: !!P0.cropUnder }));
   const uvMap = Object.fromEntries(['uvMap', 'uvSize', 'tileU', 'tileV', 'offsetU', 'offsetV', 'uvAngle', 'flipU', 'flipV'].map((k) => [k, P0[k]]));
-  nodes.push(makeNode(elId, 'InstancedElement', n.on, { shape: 'imported', obj, size: 100, color: '#ffffff', rate: 100, uvMap }));
+  nodes.push(makeNode(elId, 'InstancedElement', n.on, { shape: 'imported', obj, size: 100, color: '#ffffff', rate: 100, uvMap, bake }));
   links.push(
     { id: `${buildId}:in`, from: pathId, fromSock: 'mesh', to: buildId, toSock: 'in' },
     { id: `${elId}:out`, from: elId, fromSock: 'out', to: buildId, toSock: 'elements' },

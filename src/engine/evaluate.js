@@ -377,7 +377,7 @@ export class Evaluator {
       attach: null, roll: null, startDir: spawn.d, upHint: spawn.up || null, lastLevel: true,
       rootDist: spawn.parent ? spawn.parent.rootDist + (spawn.s || 0) : 0,
       chainPos: spawn.parent ? (spawn.parent.rootDist + (spawn.s || 0)) / Math.max(1e-3, spawn.parent.rootDist + spawn.parent.length) : 0,
-      colorFn: null, radii: null, capEnd: null, capStart: null, dead: false, windW: 0, sizeScale: spawn.scale ?? 1, xf: spawn.xf || null, inst: spawn.key || 0, isTip: !!spawn.tip,
+      colorFn: null, radii: null, capEnd: null, capStart: null, dead: false, windW: 0, sizeScale: spawn.scale ?? 1, xf: spawn.xf || null, shape: spawn.shape || null, inst: spawn.key || 0, isTip: !!spawn.tip,
     };
     finishLine(line);
     return line;

@@ -49,6 +49,9 @@ Tick each item when it works on the PC and the tablet.
 - [ ] The entity editor works on Mesh copies (click a copy's body) and on Growth nodes (each grown plant is one entity to move, turn, scale or delete).
 - [ ] Growth trees run on energy: buds make it from light and it pays for new shoots, thicker wood and upkeep; branches that can't pay their way drop, so crowns hollow out and lower limbs shed naturally.
 - [ ] Growth: new **Energy and wood** settings (Shade tolerance, Energy to wood, Limb sag) with values per species; **Sun height** and **Sun direction** shade the far side so the tree grows toward the light; thickness comes from the leaves each limb fed; heavy old limbs bend under their weight. Growth builds much faster. Older files keep the earlier model (Model: simple).
+- [ ] Mesh: Radius, Top radius, Height, Bevel and the UV values (Repeat every, Tile, Offset, Angle) have variation and curves, so each copy can be its own size; what grows on a copy sits on its own shape.
+- [ ] Scaling a Mesh copy (in the entity editor, or by Scale variation and curves) scales what grows on it too, in place and in size, down the whole chain (a Mesh on a Mesh with Splines on it). Turned and stretched copies keep their children on their surface.
+- [ ] Count on something grown on a Mesh's copies is read per copy, so its curves along the parents and its variation give each copy more or fewer. Older files keep their children as they were until **Children follow each copy** (Mesh, Place tab) is turned on.
 
 ## Modifiers
 
@@ -73,6 +76,7 @@ Tick each item when it works on the PC and the tablet.
 ## Values
 
 - [ ] Variation: type any amount in the box under the bar; the bar stretches to fit.
+- [ ] Right-click a group heading on a node (or hold a finger on it) to copy, paste or reset the whole group at once, variation and curves included. Paste and reset work on every picked node that has that group, and the copy stays after a reload.
 
 ## Curves
 

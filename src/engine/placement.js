@@ -4,6 +4,7 @@ import { sampleLine, newSample, tOf } from './line.js';
 import { softNoise, bakeShape } from './primitive.js';
 import { makeShape } from './shapes.js';
 import { sproutFrames } from './leaves.js';
+import { NODE_TYPES } from '../graph/schema.js';
 
 const GOLDEN = 137.50776 * DEG;
 const S = newSample();
@@ -23,10 +24,13 @@ function emitter(ev, dn, q, out) {
   // about the copy's base), s a scale on the copy's own axes, hide when it was deleted.
   // shortcut: keys follow the parent line ids, so a copy's edit can move to another copy when the parents' counts change; store a stable path if that bites.
   const inst = dn.params.inst || null;
+  // A Mesh copy's own size and UV values (expand.js perCopy), read per copy like its transform.
+  const own = identity ? copyReaders(ev, dn.params.shapeOf) : null;
   // `mirror` is the second side of a pair (or every other one): its turns run the other way, so pairs open
   // and close like wings, and its transform is reflected across the plane through the parent line.
   // rel: where it sits between Start and End on its parent (Spline placement), which its curves read instead of t.
-  return function emit({ p, axis, radial, t, rel = null, key, line = null, s = 0, tilt = null, sizeK = 1, mirror = false, spinAdd = 0, rollAdd = 0, tip = false, n = null }) {
+  // onCopy: it stands on a Mesh copy and already takes that copy's size in sizeK, so Follow parent scale adds nothing.
+  return function emit({ p, axis, radial, t, rel = null, key, line = null, s = 0, tilt = null, sizeK = 1, onCopy = false, mirror = false, spinAdd = 0, rollAdd = 0, tip = false, n = null }) {
     const at = rel ?? t;
     c.line = line; c.lineId = key; c.t = at; c.pos = at; c.level = line ? line.level + 1 : 0; c.chainPos = at;
     if (!ev.chainV1) c.parentLine = null;
@@ -68,11 +72,11 @@ function emitter(ev, dn, q, out) {
     const pos = [p[0] + off[0], p[1] + off[1], p[2] + off[2]];
     if (ov?.t) for (let i = 0; i < 3; i++) pos[i] += ov.t[i];
     // Follow parent scale: the parent line's own size carries over, by the share asked.
-    const inherit = line ? 1 + ((line.sizeScale ?? 1) - 1) * follow : 1;
+    const inherit = line && !onCopy ? 1 + ((line.sizeScale ?? 1) - 1) * follow : 1;
     const scale = Math.max(0, (q.scale(c) / 100) * u) * sizeK * inherit;
     out.push({
       p: pos, d: M(dP), up: M(uP), parent: line, s, pos: at, rel, level: c.level, lengthScale: scale, scale,
-      xf: identity ? shapeXf(rot, axes) : null,
+      xf: identity ? shapeXf(rot, axes) : null, shape: own && copyValues(own, c),
       axisScale: !identity && axes.some((a) => a !== 1) ? { k: axes, f: F.map(M) } : null,
       // The entity editor's scale alone, on the entity's own axes: a grown plant (growth.js) scales by it whole.
       instXf: ov?.s ? { k: ov.s, f: F.map(M) } : null, gone: !!ov?.hide,
@@ -84,6 +88,22 @@ function emitter(ev, dn, q, out) {
       out: M(r0), surfN: n ? M(norm(n)) : null,
     });
   };
+}
+
+// Readers for the values a Mesh copy reads on its own, as [key, fn(ctx), min], or null.
+function copyReaders(ev, shapeOf) {
+  if (!shapeOf) return null;
+  const node = { id: shapeOf.id, type: 'Mesh', params: shapeOf.params };
+  return NODE_TYPES.Mesh.params.filter((p) => p.k in shapeOf.params && p.t === 'num').map((p) => [p.k, ev.param(node, p), p.min ?? 0]);
+}
+
+// shortcut: sizes snap to 1% steps, so copies share a few baked shapes (leaves.js) instead of one each; finer if steps show.
+const snap = (v) => (v > 0 ? Math.exp(Math.round(Math.log(v) * 100) / 100) : 0);
+const DIMS = new Set(['radius', 'topRadius', 'height', 'bevel']);
+function copyValues(own, c) {
+  const out = {};
+  for (const [k, f, min] of own) out[k] = DIMS.has(k) ? Math.max(min, snap(f(c))) : f(c);
+  return out;
 }
 
 // A grown plant's points (each { p, r }) scaled about its base o by an entity edit's xf ({ k per axis, f its axes});
@@ -261,14 +281,68 @@ function splineMode(ev, dn, q, parents, emit, seed) {
 }
 
 // A point of a Mesh's surface (baked as its first copy) moved onto another copy, by that copy's own frame.
-// shortcut: a copy's own rotation and axis-scale variation isn't followed, only its place, turn and size; carry xf here if that shows.
+// Files from before (fit off) follow only the copy's place, turn and size; now the copy's own shape (its radius,
+// height...), rotation and scale per axis carry over too, and k is how much bigger the copy is than the first one,
+// for the size of what grows on it.
 function onCopy(pt, line, from) {
+  if (from.fit) return onCopyFit(pt, line, from);
   sampleLine(line, 0, S);
   const k = (line.sizeScale ?? 1) / (+from.sclU || 1);
   const f = { p: [S.px, S.py, S.pz], U: [S.ux, S.uy, S.uz], T: [S.tx, S.ty, S.tz], V: [S.vx, S.vy, S.vz] };
   const l = [0, 1, 2].map((i) => (pt.p[i] - from.pos[i]) * k);
   const n = place({ ...f, p: [0, 0, 0] }, pt.n[0], pt.n[1], -pt.n[2]);
   return { p: place(f, l[0], l[1], -l[2]), n: norm(n) };
+}
+
+// a turned by r (r's rows are where x, y and z go), or turned back (by r's transpose).
+const turnBy = (r, a) => [0, 1, 2].map((i) => r[0][i] * a[0] + r[1][i] * a[1] + r[2][i] * a[2]);
+const turnBack = (r, a) => r.map((e) => dot(e, a));
+
+// How a Mesh copy's own size values (line.shape) stretch the first copy's shape at raw point d, per axis: exact on
+// spheres, disks and cones. A rectangle's bevel only rounds its edges, so points stay where they are.
+function dimScale(d, base, own) {
+  if (!own) return [1, 1, 1];
+  const v = (k) => own[k] ?? base[k];
+  const r0 = base.radius || 50; const r = v('radius') || 50;
+  if (base.shape === 'sphere') return [r / r0, r / r0, r / r0];
+  if (base.shape === 'disk') return [r / r0, 1, r / r0];
+  if (base.shape !== 'cone') return [1, 1, 1];
+  const h0 = base.height || 100; const t = clamp(d[1] / h0, 0, 1);
+  const R0 = r0 + (base.topRadius - r0) * t; const R = r + (v('topRadius') - r) * t;
+  const sxz = R0 > 1e-6 ? R / R0 : 1;
+  return [sxz, (v('height') || 100) / h0, sxz];
+}
+
+function onCopyFit(pt, line, from) {
+  sampleLine(line, 0, S);
+  const f = { p: [S.px, S.py, S.pz], U: [S.ux, S.uy, S.uz], T: [S.tx, S.ty, S.tz], V: [S.vx, S.vy, S.vz] };
+  // Back to the raw shape: before the Mesh's own turn and scale (its xf, with Scale in it).
+  let d = sub(pt.p, from.pos); let n = pt.n;
+  if (from.xf) { const { r, k } = from.xf; d = turnBack(r, d).map((x, i) => x / (k[i] || 1)); n = turnBack(r, n).map((x, i) => x * k[i]); }
+  // This copy's own shape, then its own turn and scale per axis, then its size.
+  const ds = dimScale(d, from.dims, line.shape);
+  d = d.map((x, i) => x * ds[i]); n = n.map((x, i) => x / (ds[i] || 1));
+  if (line.xf) { const { r, k } = line.xf; d = turnBy(r, d.map((x, i) => x * k[i])); n = turnBy(r, n.map((x, i) => x / (k[i] || 1))); }
+  const size = line.sizeScale ?? 1;
+  const ax = line.xf ? Math.abs(line.xf.k[0] * line.xf.k[1] * line.xf.k[2]) : 1;
+  const ax0 = Math.abs(from.axes[0] * from.axes[1] * from.axes[2]);
+  const k = (size / (+from.sclU || 1)) * (ax0 > 1e-12 ? Math.cbrt(ax / ax0) : 1);
+  const nw = place({ ...f, p: [0, 0, 0] }, n[0], n[1], -n[2]);
+  return { p: place(f, d[0] * size, d[1] * size, -d[2] * size), n: norm(nw), k };
+}
+
+// Each copy's share of Count, read on that copy (its curves along the parents, its variation), rounded so the shares
+// add up to the rounded total.
+function copyShares(ev, q, copies, seed) {
+  const raw = copies.map((line) => {
+    const c = ev.ctx;
+    c.line = line; c.parentLine = null; c.level = line.level + 1; c.t = 0; c.pos = 0; c.lineId = (seed ^ (line.id * 4099)) | 0;
+    return Math.max(0, q.count(c)) / copies.length;
+  });
+  const out = raw.map(Math.floor);
+  let left = Math.round(raw.reduce((a, b) => a + b, 0)) - out.reduce((a, b) => a + b, 0);
+  for (const i of raw.map((x, j) => j).sort((a, b) => (raw[b] - out[b]) - (raw[a] - out[a]))) { if (left-- <= 0) break; out[i]++; }
+  return out;
 }
 
 function meshMode(ev, dn, q, emit, seed, parents) {
@@ -301,7 +375,7 @@ function meshMode(ev, dn, q, emit, seed, parents) {
       if (prune && softNoise(pt.p[0], pt.p[1], pt.p[2], +P.pruneScale || 50, seed) * 0.5 + 0.5 < prune) return;
       const axis = norm(mix3([0, 1, 0], norm(pt.n), follow));
       const k = (seed + i * 31 + 1) | 0;
-      emit({ p: pt.p, axis, radial: rotate(perpendicular(axis), axis, hash(seed, k, 9) * Math.PI * 2), t: byOrder ? i / last : up(local.p[1], f0, f1), key: k, line, s: 0, n: pt.n });
+      emit({ p: pt.p, axis, radial: rotate(perpendicular(axis), axis, hash(seed, k, 9) * Math.PI * 2), t: byOrder ? i / last : up(local.p[1], f0, f1), key: k, line, s: 0, n: pt.n, sizeK: pt.k ?? 1, onCopy: pt.k !== undefined });
     });
   }
   // Faces and vertices need the shape as triangles: a drawn primitive is baked into one.
@@ -324,8 +398,14 @@ function meshMode(ev, dn, q, emit, seed, parents) {
   }
   const grid = new Map();
   let made = 0;
+  // Each copy reads Count on its own (its curves along the parents, its variation) and takes its share of it, so the
+  // copies can carry more or fewer. Files from before shared one Count over all copies.
+  const share = copies && from.fit ? copyShares(ev, q, copies, seed) : null;
+  const total = share ? share.reduce((a, b) => a + b, 0) : n;
+  const got = share && share.map(() => 0);
   // Tries more points than asked, so spacing and pruning still reach the count when they can.
-  for (let i = 0; i < n * 12 && made < n; i++) {
+  for (let i = 0; i < total * 12 && made < total; i++) {
+    if (share && got[i % copies.length] >= share[i % copies.length]) continue;
     const local = shape.sample(seed, i + 1);
     if (local.p[1] < h0 - 1e-3 || local.p[1] > h1 + 1e-3 || local.n[1] < minCos) continue;
     const line = copies ? copies[i % copies.length] : null;
@@ -345,7 +425,8 @@ function meshMode(ev, dn, q, emit, seed, parents) {
     const axis = norm(mix3([0, 1, 0], norm(pt.n), follow));
     const k = (seed + made * 31 + 1) | 0;
     const radial = rotate(perpendicular(axis), axis, hash(seed, k, 9) * Math.PI * 2);
-    emit({ p: pt.p, axis, radial, t: byOrder ? made / Math.max(1, n - 1) : up(local.p[1], h0, h1), key: k, line, s: 0, n: pt.n });
+    emit({ p: pt.p, axis, radial, t: byOrder ? made / Math.max(1, total - 1) : up(local.p[1], h0, h1), key: k, line, s: 0, n: pt.n, sizeK: pt.k ?? 1, onCopy: pt.k !== undefined });
+    if (got) got[i % copies.length]++;
     made++;
   }
 }

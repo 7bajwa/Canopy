@@ -51,6 +51,9 @@ export function migrateGraph(graph) {
     const P = n.params;
     // A Mesh's UVs once ignored its size; files from before 0.50 keep that mapping.
     if (n.type === 'Mesh' && P && P.uvMap === undefined) P.uvMap = 'old';
+    // What grew on a Mesh once sat on its first copy's shape moved to each copy, sized as placed, and one Count was
+    // shared over all copies; files from before keep that.
+    if (n.type === 'Mesh' && P && P.childFit === undefined) P.childFit = false;
     // Cutouts were once spread Random or By curve (with a Variation); now the curve alone says, flat for random.
     // Those files also drew every cutout at the leaf's full length.
     if (P.cutDist !== undefined) {

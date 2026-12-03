@@ -3,7 +3,7 @@ import { hash, DEG, clamp, bakeCurve, sampleCurve, hexToRgb, norm, sub } from '.
 import { sampleLine, newSample, tOf } from './line.js';
 import { windWeight } from './wind.js';
 import { rotateUv } from './tube.js';
-import { meshUvs } from './primitive.js';
+import { meshUvs, bakeShape } from './primitive.js';
 
 const POLYGONS = {
   rectangle: [[-1, 0], [1, 0], [1, 1], [-1, 1]],
@@ -593,6 +593,20 @@ function primitive(shape, obj) {
 }
 
 // A copy's own rotation and scale per axis, from its Placement transform (math.js shapeXf).
+// A Mesh copy with its own size values (line.shape, placement.js) gets its own baked shape, shared by every copy
+// with the same sizes; its own UV values replace the Mesh's.
+const DIMS = ['radius', 'topRadius', 'height', 'bevel'];
+function copyMesh(el, own) {
+  if (!own || !el.n.params.bake || !DIMS.some((k) => k in own)) return el.mesh;
+  const key = DIMS.map((k) => own[k]).join();
+  const got = (el.variants ||= new Map()).get(key);
+  if (got) return got;
+  const dims = Object.fromEntries(DIMS.filter((k) => k in own).map((k) => [k, own[k]]));
+  const mesh = primitive('imported', bakeShape({ ...el.n.params.bake, ...dims }));
+  el.variants.set(key, mesh);
+  return mesh;
+}
+
 function lineTransform(xf) {
   if (!xf?.r) return null;
   const { r, k: [kx, ky, kz] } = xf;
@@ -625,7 +639,8 @@ export function buildInstances(ev, buf, job, lines) {
     let pick = hash(seed, line.id, 1) * total;
     const el = shapes.find((e) => (pick -= e.rate) <= 0) || shapes[0];
     const scale = (q.scale(ct) / 100) * (1 - (q.randomScale(ct) / 100) * hash(seed, line.id, 2)) * el.q.size(ct) * (line.sizeScale ?? 1);
-    const { v, idx, n: normals, uv: uvs } = el.mesh;
+    const mesh = copyMesh(el, line.shape);
+    const { v, idx, n: normals, uv: uvs } = mesh;
     const count = v.length / 3;
     col.fill(1); col2.fill(1);
     comps.color(line, ct.t, col, col2);
@@ -662,8 +677,8 @@ export function buildInstances(ev, buf, job, lines) {
       buf.wind[k] = line.windIndex; buf.wind[k + 1] = 1; buf.wind[k + 2] = 0;
     }
     // A Mesh node's own UV settings (expand.js) replace the ones above; files from before keep them (uvMap 'old').
-    const um = el.n.params.uvMap;
-    if (um && um.uvMap !== 'old') meshUvs(buf.uv, base, el.mesh, um, scale, line.xf?.k);
+    const um = el.n.params.uvMap && line.shape ? { ...el.n.params.uvMap, ...line.shape } : el.n.params.uvMap;
+    if (um && um.uvMap !== 'old') meshUvs(buf.uv, base, mesh, um, scale, line.xf?.k);
     // Where each copy's points start, with its entity key, so a click on its body picks it (viewport.pickCopy).
     (buf.copies ||= []).push(base, line.inst || 0);
     for (let i = 0; i < idx.length; i += 3) buf.tri(base + idx[i], base + idx[i + 1], base + idx[i + 2]);

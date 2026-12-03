@@ -1,5 +1,6 @@
 // The node graph, drawn on a 2D canvas behind the tree. Offscreen nodes are skipped and detail drops when zoomed out.
 import { NODE_TYPES, CATS, KIND, TABS, SHAPE_MODS, SURFACE_MODS, socketsOf, shown, kindFits } from '../graph/schema.js';
+import { sectionOf } from './sectionclip.js';
 import { textureThumb } from './textures.js';
 import { bakeCurve, sampleCurve } from '../engine/math.js';
 import { doc } from './doc.js';
@@ -81,7 +82,8 @@ export function describeHit(hit) {
       return { title: `Variation (${abs ? 'Absolute' : 'Percent'})`, text: abs ? 'Each one gets up to this much more or less, even at 0. Click to change, right-click to copy or reset.' : 'Each one gets up to this share of the value more or less. Click to change, right-click to copy or reset.' };
     }
     if (hit.zone === 'curve') return { title: 'Curve', text: 'Shapes this value along its own length, along a parent, or across the whole plant.' };
-    if (hit.zone === 'fold') return { title: hit.row.label, text: hit.row.open ? 'Click to fold this group away.' : 'Click to open this group.' };
+    if (hit.zone === 'fold') return { title: hit.row.label, text: `${hit.row.open ? 'Click to fold this group away.' : 'Click to open this group.'} Right-click to copy, paste or reset the whole group.` };
+    if (hit.row.section) return { title: hit.row.label, text: 'Right-click to copy, paste or reset the whole group.' };
     if (hit.row.kind === 'mod') {
       const d = modDef(hit.row.set, hit.row.mod.type);
       return { title: hit.row.mod.name || d?.title || 'Modifier', text: d?.desc || '' };
@@ -764,16 +766,7 @@ export function modDef(set, type) {
 const REF = { k: 'object', l: 'Object', t: 'ref', d: null };
 
 // The settings under one section heading of a node type, up to the next heading.
-export function sectionParams(type, key) {
-  const list = NODE_TYPES[type].params; const at = list.findIndex((p) => p.k === key);
-  if (at < 0) return [];
-  const out = [];
-  for (const p of list.slice(at + 1)) {
-    if (p.t === 'section' || p.t === 'mods' || p.tab !== list[at].tab) break;
-    if (p.t !== 'data' && p.t !== 'action') out.push(p);
-  }
-  return out;
-}
+export const sectionParams = (type, key) => (NODE_TYPES[type] ? sectionOf(NODE_TYPES[type].params, key) : []);
 
 function modParams(set, mod) {
   const d = modDef(set, mod.type);
