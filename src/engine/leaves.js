@@ -164,7 +164,7 @@ function leafShaper(ev, job, line, ct, { spin = 0, a = 0, b = 1, size = 1 } = {}
 
 // The sprout points of the cutout leaf a line was given, placed on that leaf as it is shaped.
 export function sproutFrames(ev, line) {
-  const job = ev.jobs.get(line.node.id.replace('#path', '#mesh'));
+  const job = ev.jobs.get(line.meshId || line.node.id.replace('#path', '#mesh'));
   if (!job) return [];
   const list = shapesFor(ev, job);
   if (!list?.length) return [];
@@ -454,7 +454,9 @@ function blendLeafBase(buf, v0, v1, line, P) {
   if (R <= 1e-4) return;
   const H = Math.max(1e-3, (+P.leafBlendHeight || 2) * R);
   const spread = Math.max(0, +(P.leafBlendSpread ?? 0.5)); const pow = 1 + 3 * clamp(+(P.leafBlendSmooth ?? 0.5), 0, 1);
-  const sink = clamp((+P.leafBlendSink || 0) / 100, 0, 0.9);
+  // Relative: a share of the parent's radius, past its middle up to 200%. Absolute: a set depth below its surface.
+  const abs = P.leafBlendSinkMode === 'absolute';
+  const sink = abs ? Math.max(0, +P.leafBlendSinkCm || 0) : clamp((+P.leafBlendSink || 0) / 100, 0, 2);
   sampleLine(line, 0, B0);
   const o = [B0.px, B0.py, B0.pz]; const T = [B0.tx, B0.ty, B0.tz];
   const pa = [B1.px, B1.py, B1.pz]; const pt = [B1.tx, B1.ty, B1.tz];
@@ -480,7 +482,7 @@ function blendLeafBase(buf, v0, v1, line, P) {
     const l = Math.hypot(out[0], out[1], out[2]);
     const axis = [B1.px, B1.py, B1.pz]; const tan = [B1.tx, B1.ty, B1.tz];
     for (let i = 0; i < 3; i++) {
-      const target = l > 1e-6 ? axis[i] + tan[i] * along + (out[i] / l) * B1.r * (1 - sink) : p[i];
+      const target = l > 1e-6 ? axis[i] + tan[i] * along + (out[i] / l) * (abs ? B1.r - sink : B1.r * (1 - sink)) : p[i];
       pos[v * 3 + i] = p[i] + (target - p[i]) * w;
     }
   }

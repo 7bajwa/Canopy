@@ -81,7 +81,7 @@ export function describeHit(hit) {
       const abs = (hit.row.owner?.varyMode?.[hit.row.param?.k] ?? (hit.row.param?.abs ? 'abs' : 'pct')) === 'abs';
       return { title: `Variation (${abs ? 'Absolute' : 'Percent'})`, text: abs ? 'Each one gets up to this much more or less, even at 0. Click to change, right-click to copy or reset.' : 'Each one gets up to this share of the value more or less. Click to change, right-click to copy or reset.' };
     }
-    if (hit.zone === 'curve') return { title: 'Curve', text: 'Shapes this value along its own length, along a parent, or across the whole plant.' };
+    if (hit.zone === 'curve') return { title: 'Curve', text: 'Shapes this value at a level of its chain (its own line, a parent, or the whole plant), by length (base to tip) or by distribution (first to last of the lines placed together). Pick both in the curve window.' };
     if (hit.zone === 'fold') return { title: hit.row.label, text: `${hit.row.open ? 'Click to fold this group away.' : 'Click to open this group.'} Right-click to copy, paste or reset the whole group.` };
     if (hit.row.section) return { title: hit.row.label, text: 'Right-click to copy, paste or reset the whole group.' };
     if (hit.row.kind === 'mod') {
@@ -593,7 +593,7 @@ export class GraphView {
     const g = rowGeom(r, this.varBox);
     const x0 = n.x + (r.mod ? 12 : 0);
     c.fillStyle = r.linked ? T.muted : T.label;
-    c.fillText(short(p.l || '', r.mod ? 15 : 17), x0 + 14, y, g.box[0] - (r.mod ? 30 : 18));
+    c.fillText(short(p.l || '', r.mod ? 15 : 17), x0 + 14, y, g.box[0] - (r.mod ? 30 : r.multi ? 36 : 18));
     const v = r.owner[p.k] ?? p.d;
     const bx = n.x + g.box[0]; const bw = g.box[1] - g.box[0];
     const by = n.y + r.y + 2; const bh = r.h - 4;
@@ -660,6 +660,17 @@ export class GraphView {
         c.beginPath(); c.roundRect(bx, by, bw * f, bh, 3); c.fill();
       }
       text(r.linked ? '⟵ linked' : fmtUnit(v, p.unit), r.linked ? T.muted : T.ink);
+    } else if (r.multi) {
+      // ‹ › step through the file's materials; + beside the name adds a material, × takes an extra one away.
+      box();
+      c.textAlign = 'center';
+      c.fillStyle = v ? T.ink : T.muted;
+      c.fillText(`${short((doc.graph.materials || []).find((m) => m.id === v)?.name || 'No material', 13)} ▾`, bx + bw / 2, y, bw - 30);
+      c.fillStyle = wa(.7);
+      c.fillText('‹', bx + 7, y); c.fillText('›', bx + bw - 7, y);
+      c.fillStyle = wa(.6);
+      c.fillText(p.slot ? '×' : '+', bx - 11, y);
+      c.textAlign = 'left';
     } else {
       box();
       let t = '';
@@ -939,8 +950,12 @@ function buildLayout(node) {
       const curveRow = p.t === 'curve' && def.type === 'Curve';
       const r = addRow({ kind: 'param', param: p, owner: node.params, linked: linkedV || linkedC, h: curveRow ? CURVE_ROW : ROW });
       if (p.t === 'matref' && p.tab === 'material') {
+        r.multi = true;
         const m = (doc.graph.materials || []).find((x) => x.id === node.params.material);
         if (m) for (const q of MAT_ROWS) addRow({ kind: 'param', param: q, owner: m });
+        // The node's other materials, one row each; slot is its place in the list (the first is Material itself).
+        const more = node.params.moreMaterials || [];
+        more.forEach((_, i) => addRow({ kind: 'param', param: { k: i, l: `Material ${i + 2}`, t: 'matref', slot: i + 1 }, owner: more, multi: true }));
       }
       if (exposed.includes(p.k)) {
         sockets.set(`p:${p.k}`, { k: `p:${p.k}`, kind: 'value', side: 'left', dir: 'in', param: p.k, x: 0, y: r.y + r.h / 2 });

@@ -682,7 +682,7 @@ export function displacementTextures(graph) {
   for (const n of graph.nodes) for (const mod of n.params?.meshMods || []) {
     if (mod.type !== 'displace' || mod.on === false) continue;
     if (mod.params?.from === 'material') {
-      for (const id of [n.params.material, n.params.tubeMaterial]) { const m = (graph.materials || []).find((x) => x.id === id); if (m?.dispMap) names.add({ key: dispKey(m), name: m.dispMap, adjust: m.adjust?.dispMap || null }); }
+      for (const id of [n.params.material, n.params.tubeMaterial, ...(n.params.moreMaterials || [])]) { const m = (graph.materials || []).find((x) => x.id === id); if (m?.dispMap) names.add({ key: dispKey(m), name: m.dispMap, adjust: m.adjust?.dispMap || null }); }
     } else if (mod.params?.texture) names.add({ key: mod.params.texture, name: mod.params.texture, adjust: null });
   }
   return [...new Map([...names].map((x) => [x.key, x])).values()];

@@ -3,6 +3,7 @@ import { NODE_TYPES, SHAPE_MODS, SURFACE_MODS, newMod, defaultParams } from '../
 import { doc, setRowValue, commit, changed, nodeById } from './doc.js';
 import { el, numberField, checkField, gradientEditor, pointsEditor } from './fields.js';
 import { curveEditor } from './curveedit.js';
+import { curveFactor } from '../engine/evaluate.js';
 import { openColor } from './colorpop.js';
 import { openImage } from './imageview.js';
 import { textureChoices, atlasChoices, hasAlpha, textureSource } from './textures.js';
@@ -86,6 +87,14 @@ export function curveScopes(node, owner, key) {
   return out;
 }
 
+// Sets one of a node's materials: slot 0 is Material (its cutout choice goes with it), the rest are its extra ones.
+function putMaterial(node, slot, id) {
+  if (!slot) { node.params.material = id; node.params.cutoutPick = null; return; }
+  const more = [...(node.params.moreMaterials || [])];
+  more[slot - 1] = id;
+  node.params.moreMaterials = more;
+}
+
 export function makeEditors(ui) {
   const { popup, placePopup, closePopups, menu, toast } = ui;
 
@@ -166,11 +175,25 @@ export function makeEditors(ui) {
         setRowValue(node, owner, 'curves', d ? { ...rest, [key]: d } : rest);
         return d;
       };
+      // The factor its left-to-right runs over. A value read once per line only has its place among its siblings.
+      const sk = scope === 'local' ? '' : scope;
+      const factorDefault = curveFactor(sk, param, doc.graph.settings?.chainCurves === 'v1');
+      const factors = scopes && (sk || param.along !== 'pos') ? [
+        { id: 'len', label: 'Length', title: sk ? 'Where it sits along that line, base to tip' : 'Along its own length, base to tip' },
+        { id: 'dist', label: 'Distribution', title: 'Its place among the lines placed with it, first to last' },
+      ] : null;
+      const setFactor = (b) => {
+        const { [key]: gone, ...rest } = owner.curveBy || {};
+        setRowValue(node, owner, 'curveBy', b === factorDefault ? rest : { ...rest, [key]: b });
+        commit();
+        edit.curve(p, node, owner, param, flat, scope);
+      };
       const body = curveEditor(cur, {
         onChange: write, onDone: commit, onReset,
         // Only single numbers are read per level of the chain; the rest run along the placement.
         scopes, scope,
         onScope: (s) => edit.curve(p, node, owner, param, flat, s),
+        factors, factor: owner.curveBy?.[key] || factorDefault, onFactor: setFactor,
       });
       open(p, param.l, [body]);
       popup.classList.add('wide-pop');
@@ -208,11 +231,13 @@ export function makeEditors(ui) {
     },
 
     // The scene's materials, gray when none is picked, and a new one at the bottom.
-    material(p, node) {
+    // slot: which of the node's materials (0 is Material itself, 1 on its extra ones).
+    material(p, node, slot = 0) {
       const mats = doc.graph.materials || [];
-      const set = (id) => { node.params.material = id; node.params.cutoutPick = null; changed({ layout: true }); commit(); };
-      const items = [{ label: `${node.params.material ? '' : '✓ '}No material`, fn: () => set(null) }];
-      for (const m of mats) items.push({ label: `${node.params.material === m.id ? '✓ ' : ''}${m.name}`, fn: () => set(m.id) });
+      const cur = slot ? node.params.moreMaterials?.[slot - 1] : node.params.material;
+      const set = (id) => { putMaterial(node, slot, id); changed({ layout: true }); commit(); };
+      const items = [{ label: `${cur ? '' : '✓ '}No material`, fn: () => set(null) }];
+      for (const m of mats) items.push({ label: `${cur === m.id ? '✓ ' : ''}${m.name}`, fn: () => set(m.id) });
       items.push({ sep: true }, {
         label: 'New material',
         fn: () => {
@@ -223,6 +248,23 @@ export function makeEditors(ui) {
         },
       });
       menu(p, items);
+    },
+
+    // The ‹ › beside a material: the next or previous material in the file, round and round.
+    stepMaterial(node, slot, d) {
+      const ids = (doc.graph.materials || []).map((m) => m.id);
+      if (!ids.length) { toast('No materials yet. Pick New material from the list.'); return; }
+      const i = ids.indexOf(slot ? node.params.moreMaterials?.[slot - 1] : node.params.material);
+      putMaterial(node, slot, ids[i < 0 ? (d > 0 ? 0 : ids.length - 1) : (i + d + ids.length) % ids.length]);
+      changed({ layout: true }); commit();
+    },
+
+    // + adds a material for each line, leaf or copy to pick from; × (slot > 0) takes that one away.
+    materialSlot(node, slot) {
+      const more = [...(node.params.moreMaterials || [])];
+      if (slot) more.splice(slot - 1, 1); else more.push(null);
+      if (more.length) node.params.moreMaterials = more; else delete node.params.moreMaterials;
+      changed({ layout: true }); commit();
     },
 
     // Which of the material's cutouts this node uses: all of them, or a chosen few.

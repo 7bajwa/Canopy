@@ -143,9 +143,18 @@ export const SURFACE_MODS = {
   },
 };
 
+// With several materials: random per entity, or by Material pick (0 the first material, 1 the last).
+const PICK_PARAMS = [
+  en('matPickBy', 'Pick by', 'random', ['random', 'value'], { sock: false, hint: 'Random gives each line, leaf or copy one of the materials. Value picks by Material pick, so its variation and curves steer which one.' }),
+  nv('matPick', 'Material pick', 0, { min: 0, max: 1, along: 'pos', when: { matPickBy: 'value' }, hint: '0 is the first material, 1 the last; the range is split evenly between them.' }),
+];
+
 // The Material tab picks a scene material; what stays on the node is its own variation, vertex colors and UVs.
 const material = (o = {}) => tag('material', 'mesh', [
   { k: 'material', l: 'Material', t: 'matref', d: null, to: null },
+  // More materials (the + on the Material row): each line, leaf or copy picks one of them (expand.js, PickMaterial).
+  { k: 'moreMaterials', t: 'data', d: null, to: null },
+  ...PICK_PARAMS.map((p) => ({ ...p, to: 'pick', when: { moreMaterials: true, ...p.when } })),
   { k: 'cutoutPick', l: 'Use cutouts', t: 'cutpick', d: null, to: null, when: { meshType: 'cutout' } },
   { k: '_editmat', l: 'Edit material', t: 'action', act: 'mateditor', d: null, to: null },
   section('_tint', 'Color variation', { fold: true }),
@@ -177,7 +186,7 @@ const material = (o = {}) => tag('material', 'mesh', [
     bool('uvMatch', 'Even texel size', true, { when: { meshType: 'tube' }, hint: 'The trunk wraps the texture once around and repeats it at the same scale along; thinner branches take a smaller share so the bark looks the same size everywhere.' }),
     bool('absLength', 'Repeat by distance', true, { when: { meshType: 'tube', uvMatch: false } }),
     nb('lengthV', 'Repeat every', 60, { unit: 'cm', min: 0.1, when: { meshType: 'tube', uvMatch: false, absLength: true } }),
-    nv('uvTwist', 'Twist', 0, { unit: '°', abs: 360, when: { meshType: 'tube' } }),
+    nv('uvTwist', 'Twist', 0, { unit: '°', abs: 360, when: { meshType: 'tube' }, along: 'pos' }),
     en('capUv', 'Cap UVs', 'continue', ['continue', 'disc'], { when: { meshType: 'tube' }, hint: 'Continue runs the bark on over the caps; Disc lays a round patch of the texture on each, like the rings of a cut log.' }),
     nb('capUvScale', 'Cap UV size', 1, { min: 0.01, when: { meshType: 'tube', capUv: 'disc' }, hint: 'How much of the texture one cap covers: 1 is the whole picture.' }),
     nb('capUvU', 'Cap UV center U', 0.5, { when: { meshType: 'tube', capUv: 'disc' } }),
@@ -292,9 +301,9 @@ const meshing = tag('mesh', 'mesh', [
   bool('autoRadius', 'Relative thickness', false, { when: { meshType: 'tube' }, hint: 'Keeps each branch no thicker than its parent times the factor.' }),
   nb('autoFactor', 'Factor', 0.65, { min: 0.05, max: 1, when: { meshType: 'tube', autoRadius: true } }),
   section('_ends', 'Start and end', { fold: true, when: { meshType: 'tube' } }),
-  nv('tubeStart', 'Start %', 0, { min: 0, max: 100, when: { meshType: 'tube' } }),
-  nv('tubeEnd', 'Finish %', 100, { min: 0, max: 100, when: { meshType: 'tube' } }),
-  nv('tubeRot', 'Rotation', 0, { unit: '°', abs: 180, when: { meshType: 'tube' } }),
+  nv('tubeStart', 'Start %', 0, { min: 0, max: 100, when: { meshType: 'tube' }, along: 'pos' }),
+  nv('tubeEnd', 'Finish %', 100, { min: 0, max: 100, when: { meshType: 'tube' }, along: 'pos' }),
+  nv('tubeRot', 'Rotation', 0, { unit: '°', abs: 180, when: { meshType: 'tube' }, along: 'pos' }),
   // Caps close the tube's ends: rings from the rim (left of the profile) to the middle (right), each as high as the
   // profile says times Height. A flat profile is a flat cap. Border steps in first, like bark around cut wood.
   section('_caps', 'Caps', { fold: true, when: { meshType: 'tube' } }),
@@ -327,18 +336,20 @@ const meshing = tag('mesh', 'mesh', [
   // Leaf: its outline is the curve on Width, so the shape shows when that curve opens.
   section('_leaf', 'Leaf', { when: { meshType: LEAFY } }),
   int('blades', 'Count', 1, { min: 1, max: 12, sock: false, when: { meshType: LEAFY }, hint: 'Copies around the line, crossed evenly.' }),
-  nv('bladeRot', 'Rotation', 0, { unit: '°', abs: 180, when: { meshType: LEAFY }, hint: 'Turns the leaf around its line.' }),
+  nv('bladeRot', 'Rotation', 0, { unit: '°', abs: 180, when: { meshType: LEAFY }, hint: 'Turns the leaf around its line.', along: 'pos' }),
   nv('width', 'Width', 8, { unit: 'cm', min: 0.01, when: { meshType: 'leaf' }, sock: true, hint: 'The outline across is the curve on this value.' }),
   nv('shapeScale', 'Width', 1, { min: 0.05, max: 4, when: { meshType: 'cutout' }, hint: 'Widens or narrows the cutout, 1 as drawn.' }),
-  nv('leafStart', 'Start %', 0, { min: 0, max: 100, when: { meshType: LEAFY } }),
-  nv('leafEnd', 'Finish %', 100, { min: 0, max: 100, when: { meshType: LEAFY } }),
+  nv('leafStart', 'Start %', 0, { min: 0, max: 100, when: { meshType: LEAFY }, along: 'pos' }),
+  nv('leafEnd', 'Finish %', 100, { min: 0, max: 100, when: { meshType: LEAFY }, along: 'pos' }),
   int('sideSteps', 'Width segments', 1, { min: 0, max: 8, sock: false, when: { meshType: 'leaf' }, hint: '0 leaves out the midrib: each row runs straight from edge to edge.' }),
   // The leaf's base wraps onto its parent's bark: points near the base snap onto the parent's surface.
   bool('leafBlend', 'Blend into parent', false, { when: { meshType: LEAFY }, hint: 'Snaps the base of each leaf onto the surface of the branch it grows from.' }),
   nb('leafBlendHeight', 'Blend height', 2, { min: 0.1, max: 20, when: { meshType: LEAFY, leafBlend: true }, hint: 'How far up the leaf the blend reaches, in radii of the parent.' }),
   nb('leafBlendSpread', 'Blend spread', 0.5, { min: 0, max: 4, when: { meshType: LEAFY, leafBlend: true }, hint: 'Widens the base as it meets the parent.' }),
   nb('leafBlendSmooth', 'Blend smoothness', 0.5, { min: 0, max: 1, when: { meshType: LEAFY, leafBlend: true } }),
-  nb('leafBlendSink', 'Blend sink %', 5, { min: 0, max: 60, when: { meshType: LEAFY, leafBlend: true } }),
+  en('leafBlendSinkMode', 'Blend sink by', 'relative', ['relative', 'absolute'], { when: { meshType: LEAFY, leafBlend: true }, hint: 'Relative sinks by a share of the parent\'s radius (100% is its middle); Absolute by a set distance.' }),
+  nb('leafBlendSink', 'Blend sink %', 5, { min: 0, max: 200, when: { meshType: LEAFY, leafBlend: true, leafBlendSinkMode: 'relative' } }),
+  nb('leafBlendSinkCm', 'Blend sink', 0.5, { unit: 'cm', min: 0, when: { meshType: LEAFY, leafBlend: true, leafBlendSinkMode: 'absolute' } }),
   // Cutout leaf
   section('_cut', 'Cutouts', { when: { meshType: 'cutout' } }),
   { k: 'material', l: 'Material', t: 'matref', d: null, to: null, when: { meshType: 'cutout' } },
@@ -534,6 +545,12 @@ export const unifiedDefs = [
     in: [{ k: 'parent', kind: 'dist', side: 'left', multi: true }, { k: 'object', kind: 'object', side: 'left' }],
     out: [{ k: 'out', kind: 'spawn', side: 'right' }],
     params: placement().filter((p) => p.t !== 'section').map(({ tab, to, when, sock, ...p }) => p),
+  },
+  // Hands each line to one of a node's material builders (out0, out1, ...). expand.js creates it.
+  {
+    type: 'PickMaterial', title: 'Material pick', cat: 'plant', hidden: true,
+    in: [{ k: 'in', kind: 'mesh', side: 'top', multi: true }],
+    params: [...PICK_PARAMS.map(({ when, ...p }) => p), int('outs', 'Outputs', 2, { min: 2, sock: false })],
   },
 ];
 

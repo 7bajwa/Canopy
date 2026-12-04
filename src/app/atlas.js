@@ -851,7 +851,23 @@ export class AtlasEditor {
     return best;
   }
 
-  pickAt(x, y) { return this.cuts.findIndex((c) => inPoly(c.outlinePx, x, y)); }
+  // Meshes with an outline point near (x, y), nearest first: how a mesh under another one is picked.
+  vertexHits(x, y) {
+    const near = (matchMedia('(pointer: coarse)').matches ? 16 : 8) / this.view.k;
+    return this.cuts.map((c, i) => [i, Math.min(...c.outlinePx.map((p) => Math.hypot(p[0] - x, p[1] - y)))])
+      .filter((h) => h[1] < near).sort((a, b) => a[1] - b[1]).map((h) => h[0]);
+  }
+
+  // A point of any mesh beats its inside; clicking the same point again steps through the meshes stacked there.
+  pickAt(x, y) {
+    const hits = this.vertexHits(x, y);
+    const last = this.lastPick; this.lastPick = hits.length ? [x, y] : null;
+    if (hits.length) {
+      const again = last && Math.hypot(last[0] - x, last[1] - y) * this.view.k < 8 && hits.includes(this.active);
+      return again ? hits[(hits.indexOf(this.active) + 1) % hits.length] : hits[0];
+    }
+    return this.cuts.findIndex((c) => inPoly(c.outlinePx, x, y));
+  }
 
   removePoint(g) {
     const c = this.cut;
@@ -969,7 +985,7 @@ export class AtlasEditor {
         return;
       }
       // Inside, a click adds a point and a drag draws a box to pick points; outside, a click picks another mesh.
-      const inside = inPoly(c.outlinePx, x, y) && !(c.holesPx || []).some((h) => inPoly(h, x, y));
+      const inside = inPoly(c.outlinePx, x, y) && !(c.holesPx || []).some((h) => inPoly(h, x, y)) && !this.vertexHits(x, y).some((i) => i !== this.active);
       this.drag = { pending: inside ? 'inner' : 'pick', start: [x, y], at: s };
       return;
     }

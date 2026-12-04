@@ -25,6 +25,9 @@ function split(n) {
     for (const [key, curve] of Object.entries(n.params.curves || {})) {
       if (key === p.k || key.startsWith(`${p.k}@`)) (part.curves ||= {})[key] = curve;
     }
+    for (const [key, by] of Object.entries(n.params.curveBy || {})) {
+      if (key === p.k || key.startsWith(`${p.k}@`)) (part.curveBy ||= {})[key] = by;
+    }
   }
   return parts;
 }
@@ -119,40 +122,61 @@ function surfaceOf(graph, n, parts, kind) {
 // The mesh types a Spline has switched on, 'tube+leaf' and the like.
 export const meshKinds = (P) => String(P.meshType || 'none').split('+').filter((k) => k && k !== 'none');
 
+// The node's materials when it has more than one (the + on its Material row), else null.
+export const materialSlots = (P) => (P.moreMaterials?.length ? [P.material ?? null, ...P.moreMaterials] : null);
+
+// Several materials: one builder per material, and a PickMaterial in front that hands each line to one of them.
+// The first keeps the plain id; the others are id~1, id~2... Returns where the builders' lines come from.
+function pickRoute(n, parts, nodes, links, pathId, slots) {
+  const pickId = `${n.id}#pick`;
+  if (!nodes.some((x) => x.id === pickId)) {
+    nodes.push(makeNode(pickId, 'PickMaterial', n.on, { ...parts.pick, outs: slots.length }));
+    links.push({ id: `${pickId}:in`, from: pathId, fromSock: 'mesh', to: pickId, toSock: 'in' });
+  }
+  return slots.map((mat, i) => ({ i, from: pickId, sock: `out${i}`, src: { ...n, params: { ...n.params, material: mat } } }));
+}
+
 function meshBuilder(graph, n, parts, nodes, links, pathId) {
   const kinds = meshKinds(n.params);
+  const slots = materialSlots(n.params);
   for (const kind of kinds) {
     // Leaves keep the #mesh name (sprout points and wind look for it); a tube beside them is #tube.
     const both = kinds.length > 1;
-    const id = kind === 'tube' && both ? `${n.id}#tube` : `${n.id}#mesh`;
-    const src = kind === 'tube' && both && n.params.tubeMaterial ? { ...n, params: { ...n.params, material: n.params.tubeMaterial } } : n;
-    const { m, look } = surfaceOf(graph, src, parts, kind);
-    const common = { ...m, meshMods: n.params.meshMods, uvOn: true, owned: true };
-    if (kind === 'tube') {
-      // No floor on thickness or sides: a twig's tip tapers as thin as its curve says.
-      nodes.push(makeNode(id, 'CylinderMesh', n.on, { ...common, minRadius: 0, minSides: 3, capEnd: n.params.capTop === false ? 'none' : 'spherical', capStart: n.params.capBottom ? 'spherical' : 'none' }));
-    } else {
-      if (kind === 'cutout') {
-        const cutId = `${n.id}#cut`;
-        // The material carries the cutouts; the node can use some of them.
-        // Trims are for tubes, not leaves.
-        const all = (look.cutouts?.length ? look.cutouts : n.params.cutouts || []).filter((c) => !c.trim);
-        const pick = n.params.cutoutPick;
-        const picked = Array.isArray(pick) ? all.filter((c, i) => pick.includes(c.id ?? i)) : all;
-        // The node's own order (Use cutouts); cutouts it does not list keep the material's order after them.
-        const order = Array.isArray(n.params.cutoutOrder) ? n.params.cutoutOrder : [];
-        const rank = (c) => { const r = order.indexOf(c.id); return r < 0 ? order.length + all.indexOf(c) : r; };
-        const cutouts = order.length ? [...picked].sort((a, b) => rank(a) - rank(b)) : picked;
-        nodes.push(makeNode(cutId, 'LeafCutout', n.on, { ...parts.cut, cutouts, none: Array.isArray(pick) && !pick.length, atlas: look.texture ?? n.params.atlas ?? null }));
-        links.push({ id: `${cutId}:out`, from: cutId, fromSock: 'out', to: id, toSock: 'shape' });
-      } else if (common.leafType === 'card' && common.curves) {
-        // A card is a plain rectangle, so the outline on Width doesn't apply.
-        const { width, ...rest } = common.curves;
-        common.curves = rest;
+    const id0 = kind === 'tube' && both ? `${n.id}#tube` : `${n.id}#mesh`;
+    const own = kind === 'tube' && both && n.params.tubeMaterial;
+    const routes = slots && !own ? pickRoute(n, parts, nodes, links, pathId, slots)
+      : [{ i: 0, from: pathId, sock: 'mesh', src: own ? { ...n, params: { ...n.params, material: n.params.tubeMaterial } } : n }];
+    for (const { i: slot, from, sock, src } of routes) {
+      const id = slot ? `${id0}~${slot}` : id0;
+      const { m, look } = surfaceOf(graph, src, parts, kind);
+      const common = { ...m, meshMods: n.params.meshMods, uvOn: true, owned: true };
+      if (kind === 'tube') {
+        // No floor on thickness or sides: a twig's tip tapers as thin as its curve says.
+        nodes.push(makeNode(id, 'CylinderMesh', n.on, { ...common, minRadius: 0, minSides: 3, capEnd: n.params.capTop === false ? 'none' : 'spherical', capStart: n.params.capBottom ? 'spherical' : 'none' }));
+      } else {
+        if (kind === 'cutout') {
+          const cutId = slot ? `${n.id}#cut~${slot}` : `${n.id}#cut`;
+          // The material carries the cutouts; the node can use some of them.
+          // Trims are for tubes, not leaves.
+          const all = (look.cutouts?.length ? look.cutouts : n.params.cutouts || []).filter((c) => !c.trim);
+          // Use cutouts names the first material's cutouts; the other materials use all of theirs.
+          const pick = slot ? null : n.params.cutoutPick;
+          const picked = Array.isArray(pick) ? all.filter((c, i) => pick.includes(c.id ?? i)) : all;
+          // The node's own order (Use cutouts); cutouts it does not list keep the material's order after them.
+          const order = !slot && Array.isArray(n.params.cutoutOrder) ? n.params.cutoutOrder : [];
+          const rank = (c) => { const r = order.indexOf(c.id); return r < 0 ? order.length + all.indexOf(c) : r; };
+          const cutouts = order.length ? [...picked].sort((a, b) => rank(a) - rank(b)) : picked;
+          nodes.push(makeNode(cutId, 'LeafCutout', n.on, { ...parts.cut, cutouts, none: Array.isArray(pick) && !pick.length, atlas: look.texture ?? n.params.atlas ?? null }));
+          links.push({ id: `${cutId}:out`, from: cutId, fromSock: 'out', to: id, toSock: 'shape' });
+        } else if (common.leafType === 'card' && common.curves) {
+          // A card is a plain rectangle, so the outline on Width doesn't apply.
+          const { width, ...rest } = common.curves;
+          common.curves = rest;
+        }
+        nodes.push(makeNode(id, 'LeavesMesh', n.on, { ...common, meshType: kind, outline: { pts: [[0, 1, 'c'], [1, 1, 'c']] } }));
       }
-      nodes.push(makeNode(id, 'LeavesMesh', n.on, { ...common, meshType: kind, outline: { pts: [[0, 1, 'c'], [1, 1, 'c']] } }));
+      links.push({ id: `${id}:in`, from, fromSock: sock, to: id, toSock: 'in' });
     }
-    links.push({ id: `${id}:in`, from: pathId, fromSock: 'mesh', to: id, toSock: 'in' });
     // Lines that carry leaves: the Season and Health sliders work on them (see engine/life.js).
     if (kind !== 'tube') { const path = nodes.find((x) => x.id === pathId); if (path) path.params.leafy = true; }
   }
@@ -184,7 +208,7 @@ function perCopy(n) {
     if (!+P.vary?.[k] && !curves.length) continue;
     out[k] = P[k];
     if (+P.vary?.[k]) { (out.vary ||= {})[k] = P.vary[k]; if (P.varyMode?.[k]) (out.varyMode ||= {})[k] = P.varyMode[k]; }
-    for (const [key, c] of curves) (out.curves ||= {})[key] = c;
+    for (const [key, c] of curves) { (out.curves ||= {})[key] = c; if (P.curveBy?.[key]) (out.curveBy ||= {})[key] = P.curveBy[key]; }
   }
   return Object.keys(out).length ? { id: `${n.id}#shape`, params: out } : null;
 }
@@ -224,13 +248,18 @@ function expandMesh(graph, n, parentKind, nodes, links, opts = {}) {
   const bake = { ...n.params, mods: local, pos: [0, 0, 0], rot: [0, 0, 0], scl: [1, 1, 1], ...(keep < 1 ? { segments: Math.max(3, Math.round((+n.params.segments || 16) * keep)) } : {}) };
   const obj = bakeShape(bake);
   const globalMods = (P0.mods || []).filter((m) => m.on !== false && m.params?.space === 'all together');
-  nodes.push(makeNode(buildId, 'InstancedGeometry', n.on, { ...surfaceOf(graph, n, parts, 'tube').m, position: 0, scale: 100, randomScale: 0, owned: true, globalMods, cropUnder: !!P0.cropUnder }));
+  const slots = materialSlots(P0);
+  const routes = slots ? pickRoute(n, parts, nodes, links, pathId, slots) : [{ i: 0, from: pathId, sock: 'mesh', src: n }];
   const uvMap = Object.fromEntries(['uvMap', 'uvSize', 'tileU', 'tileV', 'offsetU', 'offsetV', 'uvAngle', 'flipU', 'flipV'].map((k) => [k, P0[k]]));
   nodes.push(makeNode(elId, 'InstancedElement', n.on, { shape: 'imported', obj, size: 100, color: '#ffffff', rate: 100, uvMap, bake }));
-  links.push(
-    { id: `${buildId}:in`, from: pathId, fromSock: 'mesh', to: buildId, toSock: 'in' },
-    { id: `${elId}:out`, from: elId, fromSock: 'out', to: buildId, toSock: 'elements' },
-  );
+  for (const { i, from, sock, src } of routes) {
+    const id = i ? `${buildId}~${i}` : buildId;
+    nodes.push(makeNode(id, 'InstancedGeometry', n.on, { ...surfaceOf(graph, src, parts, 'tube').m, position: 0, scale: 100, randomScale: 0, owned: true, globalMods, cropUnder: !!P0.cropUnder }));
+    links.push(
+      { id: `${id}:in`, from, fromSock: sock, to: id, toSock: 'in' },
+      { id: `${elId}:out${i || ''}`, from: elId, fromSock: 'out', to: id, toSock: 'elements' },
+    );
+  }
 }
 
 // A muted node makes nothing, but its children still grow: from its own parents instead, as a bypass.

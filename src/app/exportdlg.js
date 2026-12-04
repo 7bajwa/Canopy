@@ -174,7 +174,7 @@ function textureSection(toast, redraw) {
   d.open = texOpts.open ?? false;
   d.addEventListener('toggle', () => { texOpts.open = d.open; });
   d.append(el('summary', '', 'Export textures'));
-  const picked = texOpts.only ? new Set(selected().flatMap((n) => [n.params?.material, n.params?.tubeMaterial]).filter(Boolean)) : null;
+  const picked = texOpts.only ? new Set(selected().flatMap((n) => [n.params?.material, n.params?.tubeMaterial, ...(n.params?.moreMaterials || [])]).filter(Boolean)) : null;
   const rows = textureList(doc.graph.materials, doc.assets, picked);
   const only = checkField('Only the picked nodes', texOpts.only, (v) => { texOpts.only = v; texOpts.open = true; redraw(); });
   only.title = 'Lists only the pictures of the materials the picked nodes use';

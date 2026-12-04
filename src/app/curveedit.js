@@ -51,7 +51,8 @@ export function curveDistance(pts, toX, toY, mx, my) {
 }
 
 // scopes: [{ id, label, active }] for the chain above this value, or nothing for a curve that has no chain.
-export function curveEditor(curve, { onChange, onDone, onReset, scopes, scope, onScope }) {
+// factors: [{ id, label, title }] for what the curve's left-to-right runs over at that level, or nothing.
+export function curveEditor(curve, { onChange, onDone, onReset, scopes, scope, onScope, factors, factor, onFactor }) {
   const W = 320; const H = 190;
   const wrap = el('div', 'curve');
   const head = el('div', 'curve-head');
@@ -66,6 +67,15 @@ export function curveEditor(curve, { onChange, onDone, onReset, scopes, scope, o
     pick.value = scope;
     pick.addEventListener('change', () => onScope(pick.value));
     head.append(pick);
+    if (factors) {
+      const by = el('select', 'curve-scope');
+      by.setAttribute('aria-label', 'What this curve runs over: the length of the line, or its place among its siblings');
+      for (const f of factors) { const o = el('option', '', f.label); o.value = f.id; o.title = f.title; by.append(o); }
+      by.value = factor;
+      by.title = factors.find((f) => f.id === factor)?.title || '';
+      by.addEventListener('change', () => onFactor(by.value));
+      head.append(by);
+    }
   } else head.append(el('span', 'curve-spacer'));
   const presetBtn = el('button', 'preset-btn');
   presetBtn.title = 'Curve presets';

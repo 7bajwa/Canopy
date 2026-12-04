@@ -14,7 +14,7 @@ export function sectionOf(list, key) {
 }
 
 // A value's extras: its variation and mode by its own name, its curves at every level (k, k@parent, k@global...).
-const EXTRAS = ['vary', 'varyMode', 'curves'];
+const EXTRAS = ['vary', 'varyMode', 'curves', 'curveBy'];
 const owns = (x, keys) => keys.some((k) => x === k || x.startsWith(`${k}@`));
 
 // Everything one section holds on a node, deep-copied: the values plus each one's variation and curves.

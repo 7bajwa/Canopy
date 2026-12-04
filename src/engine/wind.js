@@ -37,7 +37,7 @@ export function windTable(ev) {
     // A small offset per part; most of the timing comes from where it stands, so gusts travel across the plant.
     T[k + 10] = hash(l.id, 3) * 0.8;
     // Only leaves shiver; a branch with flutter would spin its children around it.
-    const mesh = ev.jobs?.get(l.node.id.replace('#path', '#mesh'))?.node.params.meshType;
+    const mesh = ev.jobs?.get(l.meshId || l.node.id.replace('#path', '#mesh'))?.node.params.meshType;
     T[k + 11] = mesh === 'leaf' || mesh === 'cutout' ? (q.windFlutter ? q.windFlutter(c) : 0) / 100 : 0;
     // Where along its parent this line starts, for the parent's flutter to carry it.
     T[k + 12] = l.parent ? tOf(l.parent, l.parentS) : 0;

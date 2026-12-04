@@ -51,6 +51,7 @@ Tick each item when it works on the PC and the tablet.
 - [ ] Growth: new **Energy and wood** settings (Shade tolerance, Energy to wood, Limb sag) with values per species; **Sun height** and **Sun direction** shade the far side so the tree grows toward the light; thickness comes from the leaves each limb fed; heavy old limbs bend under their weight. Growth builds much faster. Older files keep the earlier model (Model: simple).
 - [ ] Mesh: Radius, Top radius, Height, Bevel and the UV values (Repeat every, Tile, Offset, Angle) have variation and curves, so each copy can be its own size; what grows on a copy sits on its own shape.
 - [ ] Scaling a Mesh copy (in the entity editor, or by Scale variation and curves) scales what grows on it too, in place and in size, down the whole chain (a Mesh on a Mesh with Splines on it). Turned and stretched copies keep their children on their surface.
+- [ ] Tube **Cap UVs: Disc**: the cap now has its own UV edge where it meets the side, so the round patch no longer stretches into the bark. The shape and shading are unchanged.
 - [ ] Count on something grown on a Mesh's copies is read per copy, so its curves along the parents and its variation give each copy more or fewer. Older files keep their children as they were until **Children follow each copy** (Mesh, Place tab) is turned on.
 
 ## Modifiers
@@ -68,6 +69,7 @@ Tick each item when it works on the PC and the tablet.
 - [ ] **Spread** is a curve: rising follows the order of the cutouts from base to tip (default); flat picks at random.
 - [ ] **Actual scale** (on): cutouts keep their sizes from the picture next to the largest one, measured by area along each cutout's own axis.
 - [ ] Deformation: Angle and Bend are gone (the line does that); files that used them still show them.
+- [ ] Leaf **Blend sink by**: Relative (a share of the branch's thickness, now up to 200%, past its middle) or Absolute (a set depth in cm), to push the leaf base further into the branch. Older files keep their sink.
 - [ ] Leaf mesh: **Width segments** can be 0 (no middle line, each row runs edge to edge). One-sided leaves shade smoothly now, as smooth as 2-sided ones, with no hard edges across them.
 
 ## Materials
@@ -98,6 +100,7 @@ Tick each item when it works on the PC and the tablet.
 
 - [ ] Auto detect is faster and makes lighter meshes: set **Outer points** and **Inner points** per leaf. The middle row runs from the pivot to the tip (Vertical by default, Horizontal or Auto) and with **Follow veins** lands on the leaf's vein. **Find holes** is a checkbox (off by default) with its own Hole points.
 - [ ] Moving the pivot or tip of a detected leaf lays its middle points again.
+- [ ] Click on a point of a cutout's outline to pick it, even when it lies under another one; click the same point again to step through cutouts stacked there.
 - [ ] The cutout editor updates by itself when the material's opacity map, channel or map settings change.
 - [ ] Cutouts sit with their base on the spline's start and their tip on its end; parts before the base or past the tip reach beyond the ends. Files that already have cutouts keep the old fit.
 - [ ] Auto detect and Make cutouts run in the background: a picture with no transparency no longer freezes Canopy (it becomes one mesh, with a note).
@@ -158,6 +161,8 @@ Tick each item when it works on the PC and the tablet.
 - [ ] Dragging near the plant (inside the soft oval around it) turns the tree, not only on it; graph nodes and wires there still take the click.
 - [ ] Every plant you open or start opens at the startup view angle and graph placement.
 - [ ] Curves along a parent now work in more places: Count on children of a Mesh made in an older file splits per copy when its curve runs along a parent, and the tint Amount keeps its curves along the parents and the whole plant.
+- [ ] The curve window has two dropdowns: the level (This one, Along a parent, Whole plant) and what the curve runs over, **Length** (base to tip) or **Distribution** (first to last of the lines placed together). Each level starts on what it used before, so older plants look the same. Values set once per line only offer Distribution on their own level.
+- [ ] Several materials on one node: the **+** next to Material on the Material tab adds another (× takes it away), and **‹ ›** around each material step through the file's materials. Each line, leaf or Mesh copy then gets one of them: at random (the same every time), or by **Material pick** (0 the first material, 1 the last), whose variation and curves, along a parent or the whole plant too, steer which one. Each material exports as its own mesh. Plants with one material are unchanged.
 - [ ] Snap steps: right-click (or hold) a snap button for Move, Angle and Scale steps, with presets and a field. The Move step sets the grid shown in the cutout editor, Texture Pack and UV editor.
 
 ## Stats

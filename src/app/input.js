@@ -245,6 +245,8 @@ export function attachInput(stage, graph, view, ui) {
       return true;
     }
     if (zone === 'curve') { ui.edit.curve(p, node, owner, param); return true; }
+    // The + (or ×) just left of a Material box adds (or removes) a material.
+    if (row.multi && zone === 'label' && hit.lx > rowBox(row)[0] - 20) { ui.edit.materialSlot(node, param.slot || 0); return true; }
     // A number scrubs from anywhere on its row, name included; other kinds still drag the node by their name.
     if (zone !== 'box' && !(zone === 'label' && param.t === 'num')) return false;
     const write = (v, draft) => setRowValue(node, owner, param.k, v, { draft });
@@ -269,7 +271,14 @@ export function attachInput(stage, graph, view, ui) {
         return true;
       }
       case 'enum': ui.menu(p, param.opts.map((o) => ({ label: o, fn: () => { write(o); commit(); } }))); return true;
-      case 'matref': ui.edit.material(p, node); return true;
+      case 'matref': {
+        // On the Material tab, the ends of the box are ‹ › arrows that step through the file's materials.
+        const b = rowBox(row); const slot = param.slot || 0;
+        if (row.multi && hit.lx < b[0] + 14) ui.edit.stepMaterial(node, slot, -1);
+        else if (row.multi && hit.lx > b[1] - 14) ui.edit.stepMaterial(node, slot, 1);
+        else ui.edit.material(p, node, slot);
+        return true;
+      }
       // The color square or the picture square of a material slot on a node.
       case 'matslot': {
         const b = rowBox(row);

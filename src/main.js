@@ -286,17 +286,27 @@ function paramMenu(p, node, row, zone) {
     const key = zone === 'var' ? 'vary' : 'curves';
     // A curve is every level of it: this one and each parent's (k@id) and the whole plant's, copied and reset together.
     const mine = (x) => x === k || (zone === 'curve' && x.startsWith(`${k}@`));
-    const get = () => (zone === 'curve' ? Object.fromEntries(Object.entries(owner.curves || {}).filter(([x]) => mine(x))) : owner[key]?.[k]);
+    // A curve travels with its Length/Distribution choice (curveBy, same keys).
+    const pick = (o) => Object.fromEntries(Object.entries(o || {}).filter(([x]) => mine(x)));
+    const get = () => (zone === 'curve' ? { c: pick(owner.curves), b: pick(owner.curveBy) } : owner[key]?.[k]);
     const put = (v) => {
-      owner[key] = { ...owner[key] };
-      if (zone === 'curve') { for (const x of Object.keys(owner[key])) if (mine(x)) delete owner[key][x]; Object.assign(owner[key], clone(v || {})); }
-      else if (v === undefined) delete owner[key][k]; else owner[key][k] = clone(v);
+      if (zone === 'curve') {
+        for (const [f, part] of [['curves', v?.c], ['curveBy', v?.b]]) {
+          owner[f] = { ...owner[f] };
+          for (const x of Object.keys(owner[f])) if (mine(x)) delete owner[f][x];
+          Object.assign(owner[f], clone(part || {}));
+        }
+      } else {
+        owner[key] = { ...owner[key] };
+        if (v === undefined) delete owner[key][k]; else owner[key][k] = clone(v);
+      }
       done();
     };
+    // Pasted onto another value, each level keeps its scope under this value's name.
+    const rename = (o) => Object.fromEntries(Object.entries(o || {}).map(([x, c]) => [k + x.slice(clip.k.length), c]));
     menu(p, [
       { label: `Copy ${what}`, fn: () => { clip = { what, k, v: clone(get()) }; } },
-      // Pasted onto another value, each level keeps its scope under this value's name.
-      { label: `Paste ${what}`, disabled: clip?.what !== what, fn: () => put(zone === 'curve' ? Object.fromEntries(Object.entries(clip.v || {}).map(([x, c]) => [k + x.slice(clip.k.length), c])) : clip.v) },
+      { label: `Paste ${what}`, disabled: clip?.what !== what, fn: () => put(zone === 'curve' ? { c: rename(clip.v?.c), b: rename(clip.v?.b) } : clip.v) },
       { label: `Reset ${what}`, fn: () => put(undefined) },
     ]);
     return;

@@ -522,7 +522,9 @@ export function buildCylinders(ev, buf, job, lines) {
     const capStartList = !j && startCap === 'spherical' && line.radii[0] > 0.02 ? capProfile(P, 'capStart', ev.draft) : [];
     const capRings = capEndList.length; const startRings = capStartList.length;
     const discUv = P.capUv === 'disc';
-    const rings = (j ? K + 1 : 0) + startRings + stations.length + breaks.size + capRings;
+    // Disc UVs get their own copy of the ring where the cap meets the side (a UV seam), so the disc never stretches into the bark.
+    const discStart = discUv && startRings ? 1 : 0; const discEnd = discUv && capRings ? 1 : 0;
+    const rings = (j ? K + 1 : 0) + startRings + discStart + stations.length + breaks.size + capRings + discEnd;
     if (rings < 2) continue;
     // ringBreak[i]: ring i + 1 is ring i again with other UVs, so no faces join them.
     const ringBreak = new Uint8Array(rings);
@@ -536,7 +538,7 @@ export function buildCylinders(ev, buf, job, lines) {
     const forced = j ? new Float32Array((K + 1) * verts * 3) : null;
     // On cap rings, how far out from the cap's middle the ring sits (0..1), for disc UVs; -1 elsewhere.
     const ringCap = new Float32Array(rings).fill(-1);
-    let r = 0;
+    let r = 0; let seamStart = -1;
 
     if (j) {
       // A point on the parent's surface at (s', phi), wrapping round it rather than falling off.
@@ -647,6 +649,11 @@ export function buildCylinders(ev, buf, job, lines) {
         ringT[r] = 0;
         ringCap[r] = rim ? -1 : f;
         r++;
+        if (discStart && !rim && (k === 0 || capStartList[k - 1][3])) {
+          // The seam twin of the next ring (a border ring or the first station); its points are copied once that ring is built.
+          ringCap[r] = k ? capStartList[k - 1][0] : 1; ringV[r] = ringV[r - 1]; ringT[r] = 0;
+          ringBreak[r] = 1; seamStart = r; r++;
+        }
       }
     }
 
@@ -683,7 +690,15 @@ export function buildCylinders(ev, buf, job, lines) {
 
     if (capRings) {
       sampleLine(line, line.length, out);
+      let edgeF = 1;
       for (const [f, up, path, rim] of capEndList) {
+        if (discEnd && !rim && edgeF) {
+          // The seam twin of the ring the disc starts from (the last station or a border ring).
+          rp.copyWithin(r * verts * 3, (r - 1) * verts * 3, r * verts * 3);
+          ringBreak[r - 1] = 1; ringCap[r] = edgeF; ringV[r] = ringV[r - 1]; ringT[r] = ringT[r - 1]; r++;
+          edgeF = 0;
+        }
+        if (rim) edgeF = f;
         const rr = out.r * f;
         const lift = out.r * up;
         ringCap[r] = rim ? -1 : f;
@@ -703,7 +718,8 @@ export function buildCylinders(ev, buf, job, lines) {
     }
 
     // Welded: the seam column and a cap's tip ring sit exactly on their twins, so no gap can open between them.
-    const firstStation = (j ? K + 1 : 0) + startRings;
+    if (seamStart >= 0) rp.copyWithin(seamStart * verts * 3, (seamStart + 1) * verts * 3, (seamStart + 2) * verts * 3);
+    const firstStation = (j ? K + 1 : 0) + startRings + discStart;
     const isPole = (i) => ringCap[i] >= 0 && ringCap[i] < 1e-6;
     for (let i = 0; i < rings; i++) {
       const f = i * verts * 3;

@@ -26,7 +26,11 @@ export const MIX_OPS = {
   pow: (x, y) => x ** y, min: Math.min, max: Math.max, mod: (x, y) => (y === 0 ? 0 : x % y),
   avg: (x, y) => (x + y) / 2, diff: (x, y) => Math.abs(x - y), mix: (x, y) => y,
 };
-export const mixValue = (op, a, b, t) => { const r = (MIX_OPS[op] || MIX_OPS.add)(a, b); return a + (r - a) * Math.max(0, Math.min(1, t)); };
+// A value's curve at a level of its chain ('' its own line, a parent's node id, or 'global') runs over, unless
+// params.curveBy says otherwise: its own line's length ('len'), or for values read once per line (along 'pos')
+// its place among its siblings ('dist'); a parent's place among its siblings; the whole plant per chainCurves.
+export const curveFactor = (scope, p, v1) => (scope === 'global' ? (v1 ? 'len' : 'dist') : scope || p.along === 'pos' ? 'dist' : 'len');
+export const mixValue =(op, a, b, t) => { const r = (MIX_OPS[op] || MIX_OPS.add)(a, b); return a + (r - a) * Math.max(0, Math.min(1, t)); };
 
 export class Evaluator {
   constructor(source, opts = {}) {
@@ -124,9 +128,12 @@ export class Evaluator {
       const table = bakeCurve(curve);
       const g = f;
       const scope = key.slice(p.k.length + 1);
-      if (scope === 'global') f = (c) => g(c) * sampleCurve(table, this.globalAt(c));
-      else if (scope) f = (c) => g(c) * sampleCurve(table, this.chainAt(c, scope));
-      else f = p.along === 'pos' ? (c) => g(c) * sampleCurve(table, c.pos) : (c) => g(c) * sampleCurve(table, c.t);
+      // What the curve's left-to-right runs over: 'len' along a line's length, 'dist' a line's place among its
+      // siblings. Stored only when changed from the level's own default (curveFactor), so older files read the same.
+      const len = (node.params.curveBy?.[key] || curveFactor(scope, p, this.chainV1)) === 'len';
+      if (scope === 'global') f = (c) => g(c) * sampleCurve(table, this.globalAt(c, len));
+      else if (scope) f = len ? (c) => g(c) * sampleCurve(table, this.chainLen(c, scope)) : (c) => g(c) * sampleCurve(table, this.chainAt(c, scope));
+      else f = len ? (c) => g(c) * sampleCurve(table, c.t) : (c) => g(c) * sampleCurve(table, c.pos);
     }
     const vary = +node.params.vary?.[p.k] || 0;
     if (vary) {
@@ -155,12 +162,25 @@ export class Evaluator {
     return 0;
   }
 
+  // Along an ancestor's length: where this chain leaves that ancestor's line, base 0 to tip 1.
+  chainLen(c, owner) {
+    let [line, t] = this.chainStart(c);
+    while (line) {
+      if (ownerOf(line.node.id) === owner) return t;
+      if (!line.parent) break;
+      t = (line.parentS || 0) / Math.max(1e-6, line.parent.length);
+      line = line.parent;
+    }
+    return 0;
+  }
+
   // Whole plant: along the first node, where this chain grows out of it (first spawn point 0, last 1); on the
   // first node's own lines, that line's own place among the first node's lines. One value per entity, never along it.
-  globalAt(c) {
+  // len: distance from the root along the chain instead, root 0 to this line's tip 1 (how files before 0.50 read it).
+  globalAt(c, len = this.chainV1) {
     let [line, pos] = this.chainStart(c);
     if (!line) return c.t;
-    if (this.chainV1) return (line.rootDist + pos * line.length) / Math.max(1e-3, line.rootDist + line.length);
+    if (len) return (line.rootDist + pos * line.length) / Math.max(1e-3, line.rootDist + line.length);
     // A line's own values (thickness, its modifiers) carry its own id; things placed on it carry their own keys.
     if (c.line === line && c.lineId === line.id) pos = line.pos || 0;
     for (; line.parent; line = line.parent) pos = line.pos || 0;
@@ -492,6 +512,25 @@ export class Evaluator {
     if (b.type === 'SwitchMeshes') {
       const c = Math.round(this.q(b).value(this.ctx));
       for (const l of this.out(b.id, `out${c}`)) this.attachBuilder(this.nodes.get(l.to), lines);
+      return;
+    }
+    if (b.type === 'PickMaterial') {
+      // Each line goes to one material's builder: at random (seeded by the line), or by the Material pick value.
+      const n = Math.max(1, Math.round(+b.params.outs || 1));
+      const q = this.q(b); const seed = this.h(b);
+      const groups = Array.from({ length: n }, () => []);
+      for (const l of lines) {
+        const v = b.params.matPickBy === 'value' ? q.matPick(this.setCtx(l, 0)) : hash(seed, l.id, 7177);
+        groups[Math.min(n - 1, Math.max(0, Math.floor((v || 0) * n)))].push(l);
+      }
+      groups.forEach((g, i) => {
+        if (!g.length) return;
+        for (const k of this.out(b.id, `out${i}`)) {
+          // Sprout points and wind find a leaf's own builder through this (leaves.js, wind.js).
+          if (k.to.includes('#mesh')) for (const l of g) l.meshId = k.to;
+          this.attachBuilder(this.nodes.get(k.to), g);
+        }
+      });
       return;
     }
     if (b.type === 'UnifiedSkeleton') {

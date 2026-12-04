@@ -102,7 +102,7 @@ export class MaterialEditor {
       button('Delete', 'Delete this material', () => {
         if (!m) return;
         // Nodes that used it go back to plain gray rather than pointing at nothing.
-        for (const n of doc.graph.nodes) if (n.params?.material === m.id) n.params.material = null;
+        for (const n of doc.graph.nodes) { if (n.params?.material === m.id) n.params.material = null; if (n.params?.moreMaterials) n.params.moreMaterials = n.params.moreMaterials.map((x) => (x === m.id ? null : x)); }
         doc.graph.materials = mats.filter((x) => x !== m);
         this.id = doc.graph.materials[0]?.id || null;
         changed({ layout: true }); commit(); this.render();
@@ -119,7 +119,7 @@ export class MaterialEditor {
     name.addEventListener('change', () => { this.put(m, 'name', name.value.trim() || 'Material'); this.render(); });
     top.append(name);
 
-    const users = doc.graph.nodes.filter((n) => n.params?.material === m.id);
+    const users = doc.graph.nodes.filter((n) => n.params?.material === m.id || n.params?.moreMaterials?.includes(m.id));
     top.append(el('p', 'mat-users', users.length ? `Used by ${users.map((n) => n.name || NODE_TYPES[n.type].title).join(', ')}` : 'Not used by any node yet.'));
 
     const maps = sec('mat-sec-maps');
@@ -577,4 +577,4 @@ export class MaterialEditor {
   }
 }
 
-export const usersOf = (id) => doc.graph.nodes.filter((n) => n.params?.material === id).map((n) => nodeById(n.id));
+export const usersOf = (id) => doc.graph.nodes.filter((n) => n.params?.material === id || n.params?.moreMaterials?.includes(id)).map((n) => nodeById(n.id));
